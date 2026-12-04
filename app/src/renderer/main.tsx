@@ -30,6 +30,46 @@ const message = (error: unknown) =>
   String((error as Error)?.message ?? error).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 
 type Tab = "board" | "epics" | "planner" | "workers" | "system" | "settings";
+const ICON_PATHS: Record<string, string> = {
+  board: '<rect x="2" y="2" width="5" height="12" rx="1.2"/><rect x="9" y="2" width="5" height="7" rx="1.2"/>',
+  epics: '<circle cx="4" cy="3.5" r="1.6"/><circle cx="4" cy="12.5" r="1.6"/><circle cx="12" cy="6" r="1.6"/><path d="M4 5.1v5.8M12 7.6c0 3-8 1.4-8 3.4"/>',
+  planner: '<path d="M3 13l1-3.5 7-7 2.5 2.5-7 7z"/>',
+  workers: '<rect x="4" y="4" width="8" height="8" rx="1.5"/><path d="M6 1.5V4M10 1.5V4M6 12v2.5M10 12v2.5M1.5 6H4M1.5 10H4M12 6h2.5M12 10h2.5"/>',
+  system: '<path d="M1.5 8h3l2-5 3 10 2-5h3"/>',
+  settings: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/>',
+  cloud: '<path d="M4.5 12.5a3 3 0 0 1-.3-6A4 4 0 0 1 12 6.5a3 3 0 0 1-.5 6z"/>',
+  clock: '<circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/>',
+  lock: '<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>',
+  bell: '<path d="M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3zM6.5 14h3"/>',
+};
+function Icon({ name, size = 17 }: { name: string; size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      dangerouslySetInnerHTML={{ __html: ICON_PATHS[name] ?? ICON_PATHS.system }}
+    />
+  );
+}
+/** Icon theo tên dịch vụ ở tab Hệ thống. */
+function serviceIcon(name: string): string {
+  const n = name.toLowerCase();
+  if (n.includes("board")) return "cloud";
+  if (n.includes("dispatch") || n.includes("launchd")) return "clock";
+  if (n.includes("planner")) return "planner";
+  if (n.includes("worker")) return "workers";
+  if (n.includes("telegram")) return "bell";
+  if (n.includes("quyền") || n.includes("tcc")) return "lock";
+  return "system";
+}
+
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "board", label: "Board", icon: "▦" },
   { id: "epics", label: "Epic", icon: "⑂" },
@@ -95,7 +135,7 @@ function App() {
         </div>
         {TABS.map((t) => (
           <button key={t.id} className={tab === t.id ? "nav active" : "nav"} onClick={() => setTab(t.id)}>
-            <span className="icon">{t.icon}</span>
+            <span className="icon"><Icon name={t.id} /></span>
             {t.label}
             {badge(t.id)}
           </button>
@@ -180,8 +220,24 @@ function DispatcherControl({ onRan }: { onRan?: () => void }) {
   const title = info?.paused
     ? "Hệ thống đang tạm dừng: bấm Start ở tab Hệ thống để chạy lại."
     : `Dispatcher nhận task Ready/Resume theo lịch mỗi ${info?.interval ?? 120} giây. ${last}`;
+  const frac = info?.lastScheduled && !info.paused ? Math.max(0, Math.min(1, ((info.lastScheduled + info.interval) * 1000 - now) / (info.interval * 1000))) : 0;
   return (
     <div className="dispatcher-control" title={title}>
+      <svg className="dispatcher-ring" width="64" height="64" viewBox="0 0 64 64" aria-hidden="true">
+        <circle cx="32" cy="32" r="27" fill="none" stroke="var(--line)" strokeWidth="5" />
+        <circle
+          cx="32"
+          cy="32"
+          r="27"
+          fill="none"
+          stroke="#d97757"
+          strokeWidth="5"
+          strokeLinecap="round"
+          strokeDasharray={170}
+          strokeDashoffset={170 * (1 - frac)}
+          transform="rotate(-90 32 32)"
+        />
+      </svg>
       <span className="muted">Dispatcher</span>
       <span className={`dispatcher-count ${tone}`}>{text}</span>
       <button disabled={busy || !!info?.running || !!info?.paused} onClick={runNow}>
@@ -197,6 +253,10 @@ function SummaryBox({ summary, onOpen }: { summary: BoardSummary | null; onOpen:
   if (!summary.ok) return <div className="summary bad">Board: {summary.error}</div>;
   return (
     <div className="summary">
+      <div className="summary-head">
+        <span className="live-dot" />
+        Hệ thống đang chạy
+      </div>
       <div>{summary.running} đang chạy</div>
       <div>{summary.review} chờ review</div>
       {summary.failed.length > 0 && <div className="warn">{summary.failed.length} lỗi</div>}
@@ -1126,8 +1186,11 @@ function SystemTab() {
         {(status?.services ?? []).map((s) => (
           <div key={s.name} className={s.ok ? "card ok" : "card bad"}>
             <div className="card-title">
-              <span className={s.ok ? "dot on" : "dot off"} />
+              <span className={s.ok ? "svc-icon ok" : "svc-icon bad"}>
+                <Icon name={serviceIcon(s.name)} size={18} />
+              </span>
               {s.name}
+              <span className={s.ok ? "pill ok" : "pill warn"}>{s.ok ? "Tốt" : "Cần xem"}</span>
             </div>
             <div className="muted">{s.detail}</div>
           </div>

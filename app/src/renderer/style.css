@@ -1,4 +1,3 @@
-@import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap");
 :root {
   --bg: #14110f;
   --panel: #1c1815;
@@ -1133,5 +1132,104 @@ pre.output {
 }
 .stat span {
   font-size: 12px;
+  color: var(--muted);
+}
+
+.nav .icon {
+  display: grid;
+  place-items: center;
+}
+.svc-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+}
+.svc-icon.ok {
+  background: rgba(92, 195, 138, 0.12);
+  color: var(--ok);
+}
+.svc-icon.bad {
+  background: rgba(232, 176, 74, 0.13);
+  color: var(--warn);
+}
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.card-title .pill {
+  margin-left: auto;
+}
+.cards {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.card {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.summary-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-weight: 600;
+  font-size: 12.5px;
+}
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 4px rgba(92, 195, 138, 0.16);
+}
+.dispatcher-ring {
+  flex: none;
+}
+.system-state {
+  padding: 22px 26px;
+}
+.system-title {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.dispatcher-ring {
+  display: none;
+}
+.system-state .dispatcher-ring {
+  display: block;
+}
+.system-state .dispatcher-control {
+  border-top-color: rgba(217, 119, 87, 0.25);
+  gap: 14px;
+}
+.system-state .dispatcher-count {
+  font: 500 24px "JetBrains Mono", Menlo, monospace;
+}
+.system-state.running {
+  border-color: rgba(217, 119, 87, 0.3);
+  background: linear-gradient(135deg, rgba(217, 119, 87, 0.16), rgba(28, 24, 21, 0.9) 55%);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+.system-state.partial {
+  background: linear-gradient(135deg, rgba(232, 176, 74, 0.14), rgba(28, 24, 21, 0.9) 55%);
+}
+.system-state .dispatcher-control button {
+  background: linear-gradient(180deg, #e8946f, #d97757);
+  border-color: #d97757;
+  color: #1f0e07;
+  font-weight: 600;
+}
+.section-title {
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--muted);
 }
