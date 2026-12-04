@@ -689,6 +689,78 @@ function RefreshButton({
   );
 }
 
+interface DispatcherState {
+  interval: number | null;
+  last_run_at: string | null;
+  last_trigger: string | null;
+  paused: boolean;
+  last_scheduled_at: string | null;
+  next_at: string | null;
+  recent: { at: string; trigger: string }[];
+}
+
+const TRIGGER_LABEL: Record<string, string> = {
+  schedule: "theo lịch",
+  kick: "tự chạy khi task đổi trạng thái",
+  app: "bấm trong app",
+  manual: "chạy tay",
+};
+
+const clock = (iso: string) =>
+  new Date(iso).toLocaleTimeString("vi-VN", { hour12: false });
+
+/**
+ * Lượt tự động tiếp theo của dispatcher (chạy trên máy Mac). Task kéo sang Ready trên web
+ * sẽ được nhận ở lượt đó; trong app Mac có nút chạy ngay.
+ */
+function DispatcherStatus({ state }: { state: DispatcherState | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  if (!state?.next_at || !state.interval) return null;
+  const left = Date.parse(state.next_at) - now;
+  const sinceLast = state.last_run_at ? now - Date.parse(state.last_run_at) : Infinity;
+  // launchd có thể lệch vài giây; quá một chu kỳ mà chưa thấy lượt mới thì máy Mac đang tắt/ngủ
+  const late = -left > state.interval * 1000 + 60000;
+  let text: string;
+  if (state.paused && !late) text = "đã dừng";
+  else if (sinceLast < 10000) text = "vừa chạy";
+  else if (late) text = `trễ ${Math.round(-left / 60000)} phút`;
+  else if (left <= 0) text = "sắp chạy";
+  else {
+    const sec = Math.ceil(left / 1000);
+    text = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+  }
+  const title = [
+    `Dispatcher trên máy Mac nhận task Ready/Resume theo lịch mỗi ${state.interval} giây.`,
+    state.paused
+      ? "Đang tạm dừng trên máy Mac (Stop): không giao task mới cho tới khi bấm Start trong app."
+      : "Task kéo trên web sẽ chạy ở lượt tới; trong app Mac có nút chạy ngay.",
+    ...(late
+      ? ["Đã quá giờ mà chưa thấy lượt mới: máy Mac có thể đang tắt, ngủ, hoặc dispatcher đã dừng."]
+      : []),
+    "",
+    "Các lượt gần đây:",
+    ...state.recent.map((r) => `${clock(r.at)}  ${TRIGGER_LABEL[r.trigger] ?? r.trigger}`),
+  ].join("\n");
+  return (
+    <span
+      className={`dispatcher ${late || state.paused ? "late" : ""}`}
+      title={title}
+      style={
+        {
+          "--progress": late || state.paused || left <= 0 ? 0 : Math.min(1, left / (state.interval * 1000)),
+        } as React.CSSProperties
+      }
+    >
+      <span className="dispatcher-label">Lượt tới</span>
+      <span className="dispatcher-count">{text}</span>
+    </span>
+  );
+}
+
 function Board({ onLogout }: { onLogout: () => void }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
@@ -699,15 +771,18 @@ function Board({ onLogout }: { onLogout: () => void }) {
   const [showClosed, setShowClosed] = useState(false);
   const [open, setOpen] = useState<Task | "new" | null>(null);
   const [toast, setToast] = useState("");
+  const [dispatcher, setDispatcher] = useState<DispatcherState | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [list, names] = await Promise.all([
+      const [list, names, state] = await Promise.all([
         api<Task[]>("/tasks"),
         api<string[]>("/projects"),
+        api<DispatcherState>("/dispatcher").catch(() => null),
       ]);
       setTasks(list);
       setProjects(names);
+      setDispatcher(state);
     } catch (e) {
       setToast(message(e));
     }
@@ -749,6 +824,16 @@ function Board({ onLogout }: { onLogout: () => void }) {
     );
     return () => window.clearTimeout(timer);
   }, [nextAt, refresh]);
+  // Ngay sau lượt dispatcher theo lịch thì tải lại để thấy task vừa được nhận
+  useEffect(() => {
+    if (!dispatcher?.next_at) return;
+    const wait = Date.parse(dispatcher.next_at) + 8000 - Date.now();
+    if (wait <= 0 || wait > 30 * 60000) return;
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState === "visible") void refresh(true);
+    }, wait);
+    return () => window.clearTimeout(timer);
+  }, [dispatcher?.next_at, refresh]);
   useEffect(() => {
     const onReturn = () => {
       if (document.visibilityState === "visible") void refresh();
@@ -827,6 +912,7 @@ function Board({ onLogout }: { onLogout: () => void }) {
             />
             Failed/Cancelled
           </label>
+          <DispatcherStatus state={dispatcher} />
           <RefreshButton
             nextAt={nextAt}
             busy={refreshing}

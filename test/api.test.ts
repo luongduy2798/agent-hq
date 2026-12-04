@@ -190,3 +190,57 @@ test("login is rate limited per client", async () => {
     ).status;
   assert.equal(last, 429);
 });
+
+test("dispatcher runs: next scheduled run, validation, web is read-only", async () => {
+  const env = await makeEnv();
+  const empty = await agent(env, "GET", "/api/dispatcher");
+  assert.equal(empty.status, 200);
+  assert.equal(empty.body.next_at, null);
+  assert.equal(
+    (await agent(env, "POST", "/api/dispatcher/runs", { trigger: "x", interval: 120 })).status,
+    400,
+  );
+  assert.equal(
+    (await agent(env, "POST", "/api/dispatcher/runs", { trigger: "kick", interval: 5 })).status,
+    400,
+  );
+  const scheduled = await agent(env, "POST", "/api/dispatcher/runs", {
+    trigger: "schedule",
+    interval: 120,
+  }, "dispatcher");
+  assert.equal(scheduled.status, 201);
+  const at = Date.parse(scheduled.body.last_scheduled_at);
+  assert.equal(Date.parse(scheduled.body.next_at) - at, 120000);
+  // A kick in between does not move the next scheduled run
+  const kick = await agent(env, "POST", "/api/dispatcher/runs", { trigger: "kick", interval: 120 }, "dispatcher");
+  assert.equal(kick.body.last_trigger, "kick");
+  assert.equal(Date.parse(kick.body.next_at) - at, 120000);
+  assert.deepEqual(kick.body.recent.map((r: { trigger: string }) => r.trigger), ["kick", "schedule"]);
+  assert.equal(kick.body.paused, false);
+  const paused = await agent(env, "POST", "/api/dispatcher/runs", { trigger: "schedule", interval: 120, paused: true }, "dispatcher");
+  assert.equal(paused.body.paused, true);
+  assert.equal(
+    (await agent(env, "POST", "/api/dispatcher/runs", { trigger: "kick", interval: 120, paused: "yes" })).status,
+    400,
+  );
+
+  const login = await raw(env, "/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: ORIGIN },
+    body: JSON.stringify({ password: PASSWORD }),
+  });
+  const cookie = login.headers.get("Set-Cookie")!.split(";")[0];
+  const read = await raw(env, "/api/dispatcher", { headers: { Cookie: cookie } });
+  assert.equal(read.status, 200);
+  const write = await raw(env, "/api/dispatcher/runs", {
+    method: "POST",
+    headers: {
+      Cookie: cookie,
+      Origin: ORIGIN,
+      "Content-Type": "application/json",
+      "X-CSRF-Token": login.body.csrf,
+    },
+    body: JSON.stringify({ trigger: "app", interval: 120 }),
+  });
+  assert.equal(write.status, 403);
+});

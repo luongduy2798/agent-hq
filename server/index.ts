@@ -15,6 +15,7 @@ import {
   sessionCookie,
   textField,
 } from "./security";
+import { dispatcherState, recordDispatcherRun } from "./dispatcher";
 import {
   addProjects,
   createTask,
@@ -94,6 +95,13 @@ async function route(
     actor = "web";
   }
 
+  if (path === "/api/dispatcher" && method === "GET")
+    return json(dispatcherState(env));
+  if (path === "/api/dispatcher/runs" && method === "POST") {
+    // Chỉ dispatcher (token) được ghi; web chỉ đọc
+    if (actor === "web") throw new AppError("forbidden", 403);
+    return json(recordDispatcherRun(env, await jsonBody(request)), 201);
+  }
   if (path === "/api/projects" && method === "GET")
     return json(listProjects(env));
   if (path === "/api/projects" && method === "PUT")
