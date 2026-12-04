@@ -13,6 +13,8 @@ export const EFFORTS = ["low", "medium", "high", "max"] as const;
 
 type Option = { value: string; label: string };
 const MODEL_OPTIONS: Option[] = MODELS.map((m) => ({ value: m, label: m }));
+// Planner luôn là Claude (Remote Control, SendMessage, skill): không có codex
+const PLANNER_MODEL_OPTIONS: Option[] = MODEL_OPTIONS.filter((o) => o.value !== "codex");
 const EFFORT_OPTIONS: Option[] = EFFORTS.map((e) => ({ value: e, label: e }));
 
 /** Fields with `options` are shown as a select instead of a text input. */
@@ -40,7 +42,7 @@ export const CONFIG_FIELDS: readonly {
   { key: "DEFAULT_MODEL", label: "Model mặc định của worker", secret: false, options: MODEL_OPTIONS },
   { key: "DEFAULT_EFFORT", label: "Effort mặc định của worker", secret: false, options: EFFORT_OPTIONS },
   { key: "WORKER_MAX_TURNS", label: "Số lượt tối đa mỗi lần chạy", secret: false },
-  { key: "PLANNER_MODEL", label: "Model của planner", secret: false, options: MODEL_OPTIONS },
+  { key: "PLANNER_MODEL", label: "Model của planner", secret: false, options: PLANNER_MODEL_OPTIONS },
   {
     key: "PLANNER_REMOTE_CONTROL",
     label: "Remote Control cho planner",
