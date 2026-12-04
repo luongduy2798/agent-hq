@@ -409,10 +409,20 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$proj, hoặc: ahq answer $
           [ -n "$changed" ] && ahead=$(printf '%s\n' "$changed" | tr '\n' '\0' \
             | xargs -0 git -C "$REPO_DIR" diff --name-only "$cmp" "$ref" -- 2>/dev/null | grep -c .)
         fi
+        # Commit epic trên máy chưa có trên origin (sửa tay, hoặc lần tự đẩy PR bị lỗi): app chỉ hiện nút đẩy khi > 0
+        unpushed=0
+        if $local_branch; then
+          if git -C "$REPO_DIR" show-ref --verify -q "refs/remotes/origin/epic/$name"; then
+            unpushed=$(git -C "$REPO_DIR" rev-list --count "origin/epic/$name..epic/$name" 2>/dev/null || echo 0)
+          else
+            unpushed=$(git -C "$REPO_DIR" rev-list --count "$cmp..epic/$name" 2>/dev/null || echo 0)
+          fi
+        fi
         trying=false; [ "$(try_get epic)" = "$name" ] && trying=true
         printf '%s' "$e" | jq -c --arg wt "$wt" --argjson ex "$([ -d "$wt" ] && echo true || echo false)" --argjson trying "$trying" \
+          --argjson unpushed "${unpushed:-0}" \
           --argjson lb "$local_branch" --argjson ahead "${ahead:-0}" --arg base "$BASE_BRANCH" --arg cmp "$cmp" --arg ref "$ref" \
-          '. + {worktree: (if $ex then $wt else "" end), local: $lb, files: $ahead, base: $base, compare: $cmp, trying: $trying,
+          '. + {worktree: (if $ex then $wt else "" end), local: $lb, files: $ahead, base: $base, compare: $cmp, trying: $trying, unpushed: $unpushed,
                 cleaned: ($ref == "" and ($ex | not) and .open == 0)}'
       done
     done | jq -s . ;;

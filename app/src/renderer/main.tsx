@@ -687,22 +687,22 @@ function EpicsTab({ state }: { state: AppState }) {
                 <button disabled={busy} onClick={cleanup} title="Xóa worktree, nhánh epic/task trên máy và origin, log thô. Giữ task, commit, PR, log .log">
                   Dọn epic
                 </button>
-              ) : (
+              ) : !current.cleaned && current.local && current.files > 0 && current.epic_pr?.state !== "OPEN" ? (
+                // Thường hệ thống tự tạo PR sau mỗi task xong (AUTO_PR); nút chỉ hiện khi chưa có PR nào đang mở
+                <button className="primary" disabled={busy} onClick={() => act("pr")} title={`Đẩy epic và tạo PR vào ${current.base}`}>
+                  Tạo PR
+                </button>
+              ) : !current.cleaned && current.local && current.epic_pr?.state === "OPEN" && (current.unpushed ?? 0) > 0 ? (
+                // PR tự cập nhật sau mỗi task; nút chỉ hiện khi epic trên máy có commit chưa đẩy (sửa tay, lần tự đẩy lỗi)
                 <button
                   className="primary"
-                  disabled={busy || current.cleaned || !current.local || current.files === 0}
-                  title={
-                    !current.local && !current.cleaned
-                      ? "Epic chưa có trên máy: bấm Lấy về máy trước"
-                      : current.files === 0
-                        ? `Không còn thay đổi nào chưa vào ${current.base}`
-                        : undefined
-                  }
+                  disabled={busy}
                   onClick={() => act("pr")}
+                  title={`Epic trên máy có ${current.unpushed} commit chưa có trên PR #${current.epic_pr.number}`}
                 >
-                  {current.epic_pr?.state === "OPEN" ? "Đẩy cập nhật PR" : "Tạo PR"}
+                  Đẩy {current.unpushed} commit lên PR
                 </button>
-              )}
+              ) : null}
             </header>
             <div className="epic-body">
               <div className="epic-meta">

@@ -141,6 +141,8 @@ export interface EpicInfo {
   compare: string;
   /** The project's main repo folder is checked out (detached) at this epic for a local test run. */
   trying: boolean;
+  /** Commit của epic trên máy chưa có trên origin: lúc đó mới cần đẩy cập nhật PR bằng tay. */
+  unpushed: number;
   /** Merged and cleaned up: no branch or worktree left, tasks stay on the board. */
   cleaned: boolean;
 }
