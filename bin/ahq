@@ -299,7 +299,7 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$proj, hoặc: ahq answer $
       printf '%s' "$tasks" | jq -c --arg p "$p" '
         [.[] | select(.epic != "")] | group_by(.epic)[] | {
           project: $p, epic: .[0].epic,
-          tasks: [.[] | {key, name, status}],
+          tasks: [.[] | {key, name, status, model, effort}],
           total: length,
           done: ([.[] | select(.status == "Done")] | length),
           open: ([.[] | select(.status != "Done" and .status != "Cancelled")] | length),

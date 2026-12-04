@@ -33,6 +33,10 @@ if [ -n "$PROJ" ] && ! project_names | grep -qx "$PROJ"; then
 fi
 load_project "$PROJ"
 
+# Task để trống model/effort: ghi giá trị mặc định thực dùng lên board để web và app hiển thị đúng
+if [ -z "$MODEL" ] || [ -z "$EFFORT" ]; then
+  update_task "$ID" "$(jq -nc --arg m "${MODEL:-$DEFAULT_MODEL}" --arg e "${EFFORT:-$DEFAULT_EFFORT}" '{model: $m, effort: $e}')" 2>/dev/null
+fi
 MODEL="${MODEL:-$DEFAULT_MODEL}"
 EFFORT="${EFFORT:-$DEFAULT_EFFORT}"
 AUTONOMY="${AUTONOMY:-Auto}"

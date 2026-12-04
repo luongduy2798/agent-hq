@@ -8,21 +8,55 @@ export interface Project {
 }
 
 /** Keys of config.env the app shows. Secrets come back only as "set or not". */
-export const CONFIG_FIELDS = [
+export const MODELS = ["haiku", "sonnet", "opus"] as const;
+export const EFFORTS = ["low", "medium", "high", "max"] as const;
+
+type Option = { value: string; label: string };
+const MODEL_OPTIONS: Option[] = MODELS.map((m) => ({ value: m, label: m }));
+const EFFORT_OPTIONS: Option[] = EFFORTS.map((e) => ({ value: e, label: e }));
+
+/** Fields with `options` are shown as a select instead of a text input. */
+export const CONFIG_FIELDS: readonly {
+  key: string;
+  label: string;
+  secret: boolean;
+  options?: Option[];
+  /** Shown when the key is missing from config.env (scripts then use their built-in default). */
+  unset?: string;
+}[] = [
   { key: "AHQ_URL", label: "Board URL", secret: false },
   { key: "AHQ_TOKEN", label: "Board API token", secret: true },
   { key: "MAX_WORKERS", label: "Số worker chạy cùng lúc", secret: false },
-  { key: "AUTO_PR", label: "Tự tạo PR khi task xong (1/0)", secret: false },
-  { key: "DEFAULT_MODEL", label: "Model mặc định của worker", secret: false },
-  { key: "DEFAULT_EFFORT", label: "Effort mặc định", secret: false },
+  {
+    key: "AUTO_PR",
+    label: "Tự tạo PR khi task xong",
+    secret: false,
+    options: [
+      { value: "1", label: "Bật: tự push epic và tạo/cập nhật PR (không merge)" },
+      { value: "0", label: "Tắt: tự chạy ahq pr hoặc bấm Tạo PR" },
+    ],
+    unset: "Chưa đặt (mặc định: Bật)",
+  },
+  { key: "DEFAULT_MODEL", label: "Model mặc định của worker", secret: false, options: MODEL_OPTIONS },
+  { key: "DEFAULT_EFFORT", label: "Effort mặc định của worker", secret: false, options: EFFORT_OPTIONS },
   { key: "WORKER_MAX_TURNS", label: "Số lượt tối đa mỗi lần chạy", secret: false },
-  { key: "PLANNER_MODEL", label: "Model của planner", secret: false },
+  { key: "PLANNER_MODEL", label: "Model của planner", secret: false, options: MODEL_OPTIONS },
   { key: "DISPATCH_INTERVAL", label: "Chu kỳ dispatcher (giây)", secret: false },
   { key: "ESCALATE_AFTER_MIN", label: "Báo câu hỏi chờ quá (phút)", secret: false },
   { key: "TELEGRAM_BOT_TOKEN", label: "Telegram bot token", secret: true },
   { key: "TELEGRAM_CHAT_ID", label: "Telegram chat id", secret: false },
 ] as const;
-export type ConfigKey = (typeof CONFIG_FIELDS)[number]["key"];
+export type ConfigKey = string;
+
+/** What the board says about a task, for showing name, status, model and effort. */
+export interface TaskBrief {
+  key: string;
+  name: string;
+  project: string;
+  status: string;
+  model: string;
+  effort: string;
+}
 
 export interface AppState {
   hqDir: string;
@@ -58,12 +92,14 @@ export interface WorkerLog {
   key: string;
   running: boolean;
   modified: number;
+  /** Missing when the board is unreachable or the task was deleted. */
+  task?: TaskBrief;
 }
 
 export interface EpicInfo {
   project: string;
   epic: string;
-  tasks: { key: string; name: string; status: string }[];
+  tasks: { key: string; name: string; status: string; model: string; effort: string }[];
   total: number;
   done: number;
   open: number;

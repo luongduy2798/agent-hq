@@ -21,6 +21,7 @@ import {
   attachBoard,
   currentSummary,
   fetchSummary,
+  fetchTasks,
   openBoardExternal,
   reloadBoard,
   setBoardBounds,
@@ -202,7 +203,11 @@ function registerIpc() {
     "workers:logs",
     guard(async () => {
       const windows = await run("tmux", ["list-windows", "-t", "workers", "-F", "#W"]);
-      return workerLogs(windows.code === 0 ? windows.output.split("\n") : []);
+      const logs = workerLogs(windows.code === 0 ? windows.output.split("\n") : []);
+      // Gắn tên, trạng thái, model, effort từ board; board lỗi thì vẫn trả log
+      const tasks = await fetchTasks().catch(() => []);
+      const byKey = new Map(tasks.map((t) => [t.key, t]));
+      return logs.map((l) => ({ ...l, task: byKey.get(l.key) }));
     }),
   );
   ipcMain.handle("workers:read", guard((_e, key: string) => readLog(key)));

@@ -8,7 +8,7 @@ import {
   nativeImage,
   shell,
 } from "electron";
-import type { Action, BoardSummary, Bounds } from "../shared/types";
+import type { Action, BoardSummary, Bounds, TaskBrief } from "../shared/types";
 import { readConfig } from "./hq";
 
 // ---------- Embedded board ----------
@@ -96,6 +96,29 @@ interface Task {
   project: string;
   status: string;
   question: string;
+}
+
+// Danh sách mọi task (kể cả Done) cho tab Workers; lưu tạm 10 giây vì tab hỏi mỗi 5 giây
+let taskCache: { at: number; tasks: TaskBrief[] } | null = null;
+export async function fetchTasks(): Promise<TaskBrief[]> {
+  if (taskCache && Date.now() - taskCache.at < 10000) return taskCache.tasks;
+  const { AHQ_URL, AHQ_TOKEN } = readConfig();
+  if (!AHQ_URL || !AHQ_TOKEN) return [];
+  const response = await fetch(`${AHQ_URL.replace(/\/$/, "")}/api/tasks`, {
+    headers: { Authorization: `Bearer ${AHQ_TOKEN}`, "X-AHQ-Actor": "app" },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const tasks = ((await response.json()) as TaskBrief[]).map(({ key, name, project, status, model, effort }) => ({
+    key,
+    name,
+    project,
+    status,
+    model: model || "",
+    effort: effort || "",
+  }));
+  taskCache = { at: Date.now(), tasks };
+  return tasks;
 }
 
 let lastSummary: BoardSummary | null = null;

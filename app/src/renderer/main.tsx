@@ -174,6 +174,19 @@ const STATUS_CLASS: Record<string, string> = {
   Failed: "bad",
 };
 
+/** Model và mức suy luận của worker. Trống = worker sẽ dùng mặc định trong config.env. */
+function ModelBadge({ model, effort }: { model?: string; effort?: string }) {
+  return (
+    <span
+      className="model-badge"
+      title={model ? `Model ${model}, effort ${effort || "mặc định"}` : "Chưa chạy: sẽ dùng model và effort mặc định"}
+    >
+      <span className={`model m-${model || "default"}`}>{model || "mặc định"}</span>
+      {effort && <span className={`effort e-${effort}`}>{effort}</span>}
+    </span>
+  );
+}
+
 function DiffView({ text }: { text: string }) {
   const lines = text.split("\n");
   return (
@@ -376,8 +389,10 @@ function EpicsTab() {
                 )}
                 <div className="task-chips">
                   {current.tasks.map((t) => (
-                    <span key={t.key} className={`chip ${STATUS_CLASS[t.status] ?? ""}`} title={t.status}>
-                      <b>{t.key}</b> {t.name}
+                    <span key={t.key} className={`chip ${STATUS_CLASS[t.status] ?? ""}`} title={`${t.status}: ${t.name}`}>
+                      <b>{t.key}</b>
+                      <span className="chip-name">{t.name}</span>
+                      <ModelBadge model={t.model} effort={t.effort} />
                     </span>
                   ))}
                 </div>
@@ -561,10 +576,17 @@ function WorkersTab() {
         </header>
         {logs.length === 0 && <div className="empty small">Chưa có worker nào chạy.</div>}
         {logs.map((l) => (
-          <button key={l.key} className={l.key === selected ? "row active" : "row"} onClick={() => setSelected(l.key)}>
-            <span className={l.running ? "dot on" : "dot"} />
-            <b>{l.key}</b>
-            <span className="muted">{new Date(l.modified).toLocaleString("vi-VN")}</span>
+          <button key={l.key} className={l.key === selected ? "row worker active" : "row worker"} onClick={() => setSelected(l.key)}>
+            <div className="worker-line">
+              <span className={l.running ? "dot on" : "dot"} />
+              <b>{l.key}</b>
+              <ModelBadge model={l.task?.model} effort={l.task?.effort} />
+            </div>
+            {l.task && <div className="worker-name">{l.task.name}</div>}
+            <div className="muted small">
+              {l.task ? `${l.task.status} · ` : ""}
+              {new Date(l.modified).toLocaleString("vi-VN")}
+            </div>
           </button>
         ))}
       </aside>
@@ -573,7 +595,11 @@ function WorkersTab() {
           <>
             <header className="toolbar drag">
               <h2>{selected}</h2>
-              <span className="muted">{current?.running ? "đang chạy" : "đã dừng"}</span>
+              <ModelBadge model={current?.task?.model} effort={current?.task?.effort} />
+              <span className="muted ellipsis">
+                {current?.running ? "đang chạy" : "đã dừng"}
+                {current?.task ? ` · ${current.task.status} · ${current.task.name}` : ""}
+              </span>
               <div className="grow" />
               <div className="tabs">
                 <button className={mode === "log" ? "tab active" : "tab"} onClick={() => setMode("log")}>
@@ -720,14 +746,33 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
                   <span>
                     {f.label} <code>{f.key}</code>
                   </span>
-                  <input
-                    type={f.secret ? "password" : "text"}
-                    value={config[f.key] ?? ""}
-                    placeholder={f.secret ? "dán giá trị mới để đổi" : ""}
-                    onFocus={(e) => f.secret && config[f.key] === "•••" && e.target.select()}
-                    onChange={(e) => setConfig({ ...config, [f.key]: e.target.value })}
-                    spellCheck={false}
-                  />
+                  {f.options ? (
+                    <select
+                      value={config[f.key] ?? ""}
+                      onChange={(e) => setConfig({ ...config, [f.key]: e.target.value })}
+                    >
+                      {!f.options.some((o) => o.value === (config[f.key] ?? "")) && (
+                        // Giữ giá trị đang có trong config.env dù không nằm trong danh sách
+                        <option value={config[f.key] ?? ""}>
+                          {config[f.key] ? `${config[f.key]} (hiện tại)` : (f.unset ?? "(chưa đặt)")}
+                        </option>
+                      )}
+                      {f.options.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type={f.secret ? "password" : "text"}
+                      value={config[f.key] ?? ""}
+                      placeholder={f.secret ? "dán giá trị mới để đổi" : ""}
+                      onFocus={(e) => f.secret && config[f.key] === "•••" && e.target.select()}
+                      onChange={(e) => setConfig({ ...config, [f.key]: e.target.value })}
+                      spellCheck={false}
+                    />
+                  )}
                 </label>
               ))}
             </div>
