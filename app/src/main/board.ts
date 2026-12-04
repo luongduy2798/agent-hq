@@ -138,13 +138,14 @@ export async function fetchTasks(): Promise<TaskBrief[]> {
     signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const tasks = ((await response.json()) as TaskBrief[]).map(({ key, name, project, status, model, effort }) => ({
+  const tasks = ((await response.json()) as TaskBrief[]).map(({ key, name, project, status, model, effort, run_model }) => ({
     key,
     name,
     project,
     status,
     model: model || "",
     effort: effort || "",
+    run_model: run_model || "",
   }));
   taskCache = { at: Date.now(), tasks };
   return tasks;

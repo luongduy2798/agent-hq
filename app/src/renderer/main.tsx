@@ -17,6 +17,15 @@ import {
   type SystemStatus,
   type WorkerLog,
 } from "../shared/types";
+import {
+  actualModel,
+  effortOptions,
+  isCodex,
+  type MachineModels,
+  modelLabel,
+  modelOptions,
+  NO_MODELS,
+} from "../shared/models";
 import "@fontsource/ibm-plex-sans/400.css";
 import "@fontsource/ibm-plex-sans/500.css";
 import "@fontsource/ibm-plex-sans/600.css";
@@ -345,14 +354,49 @@ const STATUS_CLASS: Record<string, string> = {
   Failed: "bad",
 };
 
-/** Model và mức suy luận của worker. Trống = worker sẽ dùng mặc định trong config.env. */
-function ModelBadge({ model, effort }: { model?: string; effort?: string }) {
+// Model trên máy (ahq models): chung cho mọi nhãn model, lấy lại sau 5 phút
+let modelsCache: { at: number; value: MachineModels } | null = null;
+let modelsLoading: Promise<MachineModels> | null = null;
+function loadModels(force = false) {
+  if (!force && modelsCache && Date.now() - modelsCache.at < 300000) return Promise.resolve(modelsCache.value);
+  modelsLoading ??= api
+    .models()
+    .catch(() => modelsCache?.value ?? NO_MODELS)
+    .then((value) => {
+      modelsCache = { at: Date.now(), value };
+      modelsLoading = null;
+      return value;
+    });
+  return modelsLoading;
+}
+function useModels() {
+  const [models, setModels] = useState<MachineModels>(modelsCache?.value ?? NO_MODELS);
+  useEffect(() => {
+    let alive = true;
+    void loadModels().then((m) => alive && setModels(m));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return models;
+}
+
+/** Model và mức suy luận của worker: tên model thật (Sonnet 5.5, codex · GPT-6.2-Sol). Trống = mặc định trong config.env. */
+function ModelBadge({ model, effort, runModel }: { model?: string; effort?: string; runModel?: string }) {
+  const models = useModels();
+  const actual = model ? actualModel(model, models, runModel) : "";
   return (
     <span
       className="model-badge"
-      title={model ? `Model ${model}, effort ${effort || "mặc định"}` : "Chưa chạy: sẽ dùng model và effort mặc định"}
+      title={
+        model
+          ? `Model ${model}${actual && actual !== model ? ` → ${actual}` : ""}${runModel ? " (lần chạy gần nhất)" : ""}, mức suy luận ${effort || "mặc định"}`
+          : "Chưa chạy: sẽ dùng model và mức suy luận mặc định"
+      }
     >
-      <span className={`model m-${model || "default"}`}>{model || "mặc định"}</span>
+      <span className={`model m-${model ? (isCodex(model) ? "codex" : model) : "default"}`}>
+        {model ? modelLabel(model, models, runModel) : "mặc định"}
+      </span>
       {effort && <span className={`effort e-${effort}`}>{effort}</span>}
     </span>
   );
@@ -1060,7 +1104,7 @@ function WorkersTab({ state }: { state: AppState }) {
             <div className="worker-line">
               <span className={l.running ? "dot on" : "dot"} />
               <b>{l.key}</b>
-              <ModelBadge model={l.task?.model} effort={l.task?.effort} />
+              <ModelBadge model={l.task?.model} effort={l.task?.effort} runModel={l.task?.run_model} />
             </div>
             {l.task && <div className="worker-name">{l.task.name}</div>}
             <div className="muted small">
@@ -1078,7 +1122,7 @@ function WorkersTab({ state }: { state: AppState }) {
             <header className="toolbar drag">
               <h2>{selected}</h2>
               <ProjectTag name={current?.task?.project} />
-              <ModelBadge model={current?.task?.model} effort={current?.task?.effort} />
+              <ModelBadge model={current?.task?.model} effort={current?.task?.effort} runModel={current?.task?.run_model} />
               <span className="muted ellipsis">
                 {current?.running ? "đang chạy" : "đã dừng"}
                 {current?.task ? ` · ${current.task.status} · ${current.task.name}` : ""}
@@ -1235,6 +1279,7 @@ function SystemTab() {
 
 // ---------- Settings ----------
 function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppState) => void }) {
+  const models = useModels();
   const [config, setConfig] = useState(state.config);
   const [projects, setProjects] = useState<Project[]>(state.projects);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
@@ -1305,7 +1350,17 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
             <h2>config.env</h2>
             {!state.configExists && <p className="muted">Chưa có config.env; lưu sẽ tạo từ config.example.env.</p>}
             <div className="form">
-              {CONFIG_FIELDS.map((f) => (
+              {CONFIG_FIELDS.map((field) => {
+                // Model và mức suy luận: lấy theo máy (tên model thật, model Codex, mức model hỗ trợ)
+                const f =
+                  field.key === "DEFAULT_MODEL"
+                    ? { ...field, options: modelOptions(models, true) }
+                    : field.key === "PLANNER_MODEL"
+                      ? { ...field, options: modelOptions(models, false) }
+                      : field.key === "DEFAULT_EFFORT" && isCodex(config.DEFAULT_MODEL ?? "")
+                        ? { ...field, options: effortOptions(config.DEFAULT_MODEL ?? "", models) }
+                        : field;
+                return (
                 <label key={f.key}>
                   <span>
                     {f.label} <code>{f.key}</code>
@@ -1322,7 +1377,7 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
                         </option>
                       )}
                       {f.options.map((o) => (
-                        <option key={o.value} value={o.value}>
+                        <option key={o.value} value={o.value} title={o.title}>
                           {o.label}
                         </option>
                       ))}
@@ -1338,7 +1393,8 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
                     />
                   )}
                 </label>
-              ))}
+                );
+              })}
             </div>
             <button className="primary" disabled={busy} onClick={() => act(() => api.saveConfig(config), "Đã lưu config.env")}>
               Lưu cấu hình

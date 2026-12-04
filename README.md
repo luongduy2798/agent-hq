@@ -112,7 +112,11 @@ Backlog ─(planner viết spec)─▶ Waiting ─(phụ thuộc Done)─▶ Rea
 - Worker không được push, tạo hay merge PR, đụng vào nhánh epic, hay tự đổi trạng thái task ngoài `ahq finish/ask/fail` (chặn bằng `templates/worker-settings.json`). Việc ghép vào epic do script làm, có khóa repo nên nhiều worker xong cùng lúc không đụng nhau.
 
 ## Worker Codex
-Task có model `codex` được làm bằng Codex CLI trên máy (`codex exec`) thay cho Claude. Model và tài khoản Codex lấy theo `~/.codex/config.toml`. Effort low/medium/high/max đổi thành mức suy luận của Codex (max = xhigh). Muốn mọi task đều dùng Codex thì đặt model mặc định (DEFAULT_MODEL) = codex trong Cài đặt của app.
+Task có model `codex` được làm bằng Codex CLI trên máy (`codex exec`) thay cho Claude, dùng model và tài khoản trong `~/.codex/config.toml`. Model `codex/<slug>` chạy một model Codex cụ thể (vd `codex/gpt-6.2-astra`). Khi giao task cho Codex, planner tự chọn model Codex theo độ khó dựa vào mô tả của Codex: việc nhẹ dùng model cho việc dễ (gpt-6-luna), việc vừa dùng model chính cho code (gpt-6.2-sol), việc khó dùng model mạnh nhất (gpt-6.2-astra). Muốn mọi task đều dùng Codex thì đặt model mặc định (DEFAULT_MODEL) trong Cài đặt của app.
+
+Mức suy luận (effort): low, medium, high, xhigh, max; một số model Codex có thêm ultra. Model không hỗ trợ mức đã chọn thì worker dùng mức cao nhất model hỗ trợ (Claude: ultra thành max; vd gpt-5.5: max thành xhigh).
+
+`ahq models` in model trên máy: danh sách model Codex (`codex debug models`, mỗi dòng luna/sol/astra/terra chỉ giữ bản mới nhất) kèm mô tả và mức suy luận mỗi model, model Codex mặc định, và alias Claude trỏ tới model nào (haiku/sonnet/opus → claude-…; dò bằng một lần gọi Claude rất ngắn ở chế độ `--bare` khi `--refresh` hoặc khi chưa biết, và cập nhật sau mỗi lần chạy worker). Dispatcher gửi danh sách này lên board mỗi 6 giờ (`ahq models --sync`), để web và app hiện tên model thật (Sonnet 5.5, codex · GPT-6.2-Sol) và cho chọn model Codex. Mỗi lần chạy, worker ghi model thật đã dùng vào `run_model` của task.
 
 Quy trình giống worker Claude: worktree riêng, `ahq finish` / `ahq ask` / `ahq fail`, tự ghép vào epic, được trả lời thì chạy tiếp (`codex exec resume`). Khác:
 - Codex chạy trong sandbox `workspace-write`: chỉ ghi được trong worktree của task, `state/` và `logs/`; có mạng vì lệnh ahq gọi board. Sandbox luôn khóa thư mục `.git`, nên Codex không tự commit: Codex sửa file rồi `ahq finish`, worker-run.sh commit giúp.
@@ -123,7 +127,7 @@ Quy trình giống worker Claude: worktree riêng, `ahq finish` / `ahq ask` / `a
 - Máy có nhiều bản codex (Homebrew, nvm) thì worker chọn bản mới nhất; đặt `CODEX_BIN` trong config.env để chỉ định.
 
 ## Trường của task trên board
-`key` (T-12), name, project, status, epic, area, spec, blocked_by, model, effort, autonomy, question, answer, session_id, branch, pr, attempts, turns, cost_usd, escalated, source_url (link trang gốc của task import từ bản cũ).
+`key` (T-12), name, project, status, epic, area, spec, blocked_by, model, effort, autonomy, question, answer, session_id, branch, pr, attempts, turns, cost_usd, escalated, source_url (link trang gốc của task import từ bản cũ), run_model (model thật lần chạy gần nhất).
 cost_usd là chi phí quy đổi theo giá API do Claude Code báo, dùng để so sánh độ nặng giữa các task. Mỗi thay đổi được ghi vào lịch sử task (ai làm: planner, worker, dispatcher, web).
 
 ## Cấu trúc thư mục

@@ -40,6 +40,7 @@ import {
   epicWorktree,
   hqDir,
   listEpics,
+  machineModels,
   isHq,
   readLog,
   run,
@@ -241,6 +242,7 @@ function registerIpc() {
     guard(async () => currentSummary() ?? (await fetchSummary())),
   );
   ipcMain.handle("epics:list", guard(() => listEpics()));
+  ipcMain.handle("models:list", guard(() => machineModels()));
   ipcMain.handle(
     "epics:diff",
     guard((_e, project: string, epic: string) => epicDiff(String(project), String(epic))),

@@ -28,6 +28,7 @@ const api: AgentHQApi = {
   readLog: (key) => ipcRenderer.invoke("workers:read", key),
   boardSummary: () => ipcRenderer.invoke("board:summary"),
   epics: () => ipcRenderer.invoke("epics:list"),
+  models: () => ipcRenderer.invoke("models:list"),
   epicDiff: (project, epic) => ipcRenderer.invoke("epics:diff", project, epic),
   epicAction: (project, epic, action) =>
     ipcRenderer.invoke("epics:action", project, epic, action),

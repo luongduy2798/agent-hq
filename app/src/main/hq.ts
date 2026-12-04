@@ -21,6 +21,7 @@ import {
   type SystemStatus,
   type WorkerLog,
 } from "../shared/types";
+import { type MachineModels, NO_MODELS } from "../shared/models";
 
 // ---------- App settings (where agent-hq lives) ----------
 const settingsFile = () => join(app.getPath("userData"), "settings.json");
@@ -383,6 +384,14 @@ export async function listEpics(): Promise<EpicInfo[]> {
   // Epic còn việc lên đầu, rồi epic còn thay đổi chưa merge, epic đã merge hết, cuối cùng epic đã dọn
   const rank = (e: EpicInfo) => (e.open > 0 ? 0 : e.files > 0 ? 1 : e.cleaned ? 3 : 2);
   return all.sort((a, b) => rank(a) - rank(b) || a.epic.localeCompare(b.epic));
+}
+
+/** Model trên máy qua `ahq models` (danh sách Codex lưu tạm 6 giờ ở state/, alias Claude từ log worker). */
+export async function machineModels(): Promise<MachineModels> {
+  const result = await run("/bin/bash", [join(hqDir(), "bin/ahq"), "models"], { timeout: 30000 });
+  if (result.code !== 0) throw new Error(`ahq models lỗi${result.output ? `: ${result.output.slice(-400)}` : ""}`);
+  const start = result.output.indexOf("{");
+  return start >= 0 ? { ...NO_MODELS, ...(JSON.parse(result.output.slice(start)) as MachineModels) } : NO_MODELS;
 }
 
 const DIFF_LIMIT = 400 * 1024;

@@ -36,9 +36,21 @@ Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn khôn
 | Sửa text, docs, config, đổi tên | haiku | low |
 | CRUD, UI theo mẫu có sẵn, viết test cho code đã có, bug rõ nguyên nhân | sonnet | medium |
 | Tính năng nhiều file, refactor vừa, bug chưa rõ nguyên nhân | sonnet | high |
-| Kiến trúc, migration, auth/bảo mật, xử lý đồng thời, debug khó | opus | high hoặc max |
+| Kiến trúc, migration, auth/bảo mật, xử lý đồng thời, debug khó | opus | high, xhigh hoặc max |
 
-**Worker Codex:** `--model codex` cho worker chạy Codex CLI trên máy thay cho Claude (dùng model trong config Codex của máy; effort low/medium/high/max đổi thành mức suy luận của Codex, max = xhigh). Với task Codex vẫn chọn effort theo cột Effort của bảng trên, luôn ghi rõ `--effort`. Dùng khi người dùng yêu cầu, hoặc khi model mặc định (DEFAULT_MODEL) là codex. Codex hỏi bằng `ahq ask`; hệ thống gõ câu hỏi vào cửa sổ planner với dòng "[Tin tự động từ worker T-n (Codex)...]": xử lý như câu hỏi worker bình thường (skill ahq-answer).
+Mức suy luận: low < medium < high < xhigh (rất cao) < max. `ultra` chỉ có ở một số model Codex.
+
+**Worker Codex:** giao task cho Codex CLI trên máy thay cho Claude khi người dùng yêu cầu, hoặc khi model mặc định (DEFAULT_MODEL trong config.env) là codex. Tự chọn model Codex theo độ khó, giống cách chọn model Claude ở bảng trên:
+- Chạy `ahq models` một lần. Mục `codex` chỉ gồm bản mới nhất của mỗi dòng model trên máy, có mô tả (`desc`) và các mức suy luận model hỗ trợ (`efforts`).
+- Việc nhẹ (dòng haiku): dòng luna, model cho việc dễ ("for easier tasks"). Hiện là gpt-6-luna.
+- Việc vừa (các dòng sonnet): dòng sol, model chính cho code ("go-to model for coding"). Hiện là gpt-6.2-sol.
+- Việc khó (dòng opus): dòng astra, model mạnh nhất ("most capable"). Hiện là gpt-6.2-astra.
+- Dòng terra chuyên về hình ảnh và computer use: chỉ dùng khi task đúng loại đó.
+- Ghi `--model codex/<slug>` và `--effort` theo cột Effort. Model không hỗ trợ mức đã chọn thì worker tự hạ xuống mức cao nhất model có.
+- Người dùng chỉ định model Codex nào thì dùng đúng model đó. `--model codex` (không slug) là model mặc định trong config Codex của máy.
+- Task Codex lỗi "No active credentials" nghĩa là tài khoản Codex của máy không dùng được model đó: đổi task sang `--model codex` rồi chạy lại, và báo người dùng.
+
+Codex hỏi bằng `ahq ask`; hệ thống gõ câu hỏi vào cửa sổ planner với dòng "[Tin tự động từ worker T-n (Codex)...]": xử lý như câu hỏi worker bình thường (skill ahq-answer).
 
 Xét cả độ rủi ro, không chỉ độ dài. Dùng `--autonomy "Ask first"` cho task có migration, sửa hoặc xóa dữ liệu, đổi API public, thêm thư viện hoặc dịch vụ mới. Còn lại dùng `Auto`.
 

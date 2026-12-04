@@ -4,7 +4,7 @@
 #  2. Báo Telegram nếu câu hỏi chờ quá lâu chưa ai xử lý
 #  3. Chạy worker cho task Resume rồi Ready (tối đa MAX_WORKERS, chia lượt giữa các dự án)
 #  4. Dọn worktree (và nhánh task đã ghép vào epic) của task Done/Cancelled
-#  5. Xóa log cũ;  6. mỗi 30 phút dọn epic đã merge (ahq cleanup --all)
+#  5. Xóa log cũ;  6. mỗi 30 phút dọn epic đã merge (ahq cleanup --all);  7. mỗi 6 giờ gửi model Codex lên board
 # Được gọi bởi launchd (tham số "schedule"), bởi kick khi task đổi trạng thái ("kick"),
 # bởi nút trong app ("app"), hoặc chạy tay (không tham số).
 HQ="$(cd "$(dirname "$0")" && pwd)"
@@ -141,5 +141,10 @@ if [ -z "$(find "$HQ/state" -maxdepth 1 -name cleanup.stamp -mmin -30 2>/dev/nul
   # Chỉ ghi lại epic được dọn hoặc lỗi, bỏ các dòng "bỏ qua" lặp lại mỗi lượt
   ( nohup /bin/bash -c '"$1" cleanup --all 2>&1 | grep -v ": bỏ qua" | sed "s/^/[$(date "+%F %T")] /" >> "$2"' \
       cleanup "$HQ/bin/ahq" "$HQ/logs/cleanup.log" >/dev/null 2>&1 & ) >/dev/null 2>&1
+fi
+# 7. Mỗi 6 giờ: gửi danh sách model trên máy (Codex, alias Claude) lên board để web hiển thị và cho chọn (chạy nền)
+if [ -z "$(find "$HQ/state" -maxdepth 1 -name models.stamp -mmin -360 2>/dev/null)" ]; then
+  touch "$HQ/state/models.stamp"
+  ( nohup "$HQ/bin/ahq" models --refresh --sync >/dev/null 2>>"$HQ/logs/agent-hq.log" & ) >/dev/null 2>&1
 fi
 exit 0

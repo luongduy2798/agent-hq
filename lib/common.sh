@@ -306,3 +306,87 @@ notify() {
     --data-urlencode "text=$*" \
     --data-urlencode "disable_web_page_preview=true" >/dev/null || log "Gửi Telegram thất bại"
 }
+
+# Máy có thể có nhiều bản codex (Homebrew, nvm...) và PATH trong tmux khác terminal: chọn bản mới nhất,
+# hoặc theo CODEX_BIN trong config.env
+codex_bin() {
+  if [ -n "$CODEX_BIN" ]; then echo "$CODEX_BIN"; return; fi
+  local c v best="" bestv=""
+  while IFS= read -r c; do
+    [ -x "$c" ] || continue
+    v=$("$c" --version 2>/dev/null | awk '{print $NF}')
+    [ -n "$v" ] || continue
+    if [ -z "$bestv" ] || [ "$(printf '%s\n%s\n' "$bestv" "$v" | sort -V | tail -n1)" != "$bestv" ]; then
+      best="$c"; bestv="$v"
+    fi
+  done < <({ which -a codex 2>/dev/null; ls -d "$HOME"/.nvm/versions/node/*/bin/codex 2>/dev/null; } | awk '!seen[$0]++')
+  echo "${best:-codex}"
+}
+
+# Model mặc định của Codex trên máy: dòng model = "..." ở đầu config.toml (trước mục [..] đầu tiên)
+codex_default_model() {
+  awk '/^\[/{exit} /^[[:space:]]*model[[:space:]]*=/{sub(/^[^=]*=[[:space:]]*"/,""); sub(/".*/,""); print; exit}' \
+    "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null
+}
+
+# Thứ tự mức suy luận (Claude: low..max; Codex có thêm ultra ở một số model)
+EFFORT_ORDER="low medium high xhigh max ultra"
+
+# effort_fit MỨC "các mức được hỗ trợ": giữ mức nếu được hỗ trợ, nếu không lấy mức cao nhất được hỗ trợ mà không vượt quá
+effort_fit() {
+  local want="$1" supported=" $2 " e best=""
+  for e in $EFFORT_ORDER; do
+    case "$supported" in *" $e "*) best="$e" ;; esac
+    [ "$e" = "$want" ] && break
+  done
+  printf '%s' "${best:-${2%% *}}"
+}
+
+# Các mức suy luận model Codex hỗ trợ (từ state/codex-models.json; không rõ thì low..xhigh)
+codex_efforts() {
+  local e
+  e=$(jq -r --arg s "$1" '.[]? | select(.slug == $s) | .efforts | join(" ")' "$HQ/state/codex-models.json" 2>/dev/null)
+  printf '%s' "${e:-low medium high xhigh}"
+}
+
+# Bảng alias Claude -> model thật (sonnet -> claude-sonnet-5-5), lấy từ sự kiện init của các lần chạy worker.
+# Chưa có thì dựng lại từ log cũ.
+claude_models() {
+  local f="$HQ/state/claude-models.json"
+  if [ ! -s "$f" ]; then
+    grep -h '"subtype":"init"' "$HQ"/logs/*.jsonl 2>/dev/null | jq -R -r 'fromjson? | .model // empty' \
+      | jq -R -s -c 'split("\n") | map(select(test("^claude-(haiku|sonnet|opus)-")))
+          | map({key: (capture("^claude-(?<a>[a-z]+)-").a), value: .}) | sort_by(.value)
+          | reduce .[] as $m ({}; .[$m.key] = $m.value)' > "$f.tmp" 2>/dev/null && mv "$f.tmp" "$f"
+  fi
+  cat "$f" 2>/dev/null || echo '{}'
+}
+
+# remember_claude_model ALIAS ID: ghi lại; trả 0 nếu có thay đổi
+remember_claude_model() {
+  local f="$HQ/state/claude-models.json" cur
+  case "$1" in haiku|sonnet|opus) ;; *) return 1 ;; esac
+  [ -n "$2" ] || return 1
+  cur=$(claude_models)
+  [ "$(printf '%s' "$cur" | jq -r --arg a "$1" '.[$a] // ""')" = "$2" ] && return 1
+  printf '%s' "$cur" | jq -c --arg a "$1" --arg m "$2" '.[$a] = $m' > "$f.tmp" && mv "$f.tmp" "$f"
+}
+
+# claude_probe ALIAS: model thật alias đang trỏ tới (sự kiện init của Claude Code). Chế độ --bare (không hook,
+# plugin, MCP), không công cụ, prompt 1 ký tự, dừng ngay khi có init: một lần gọi rất ngắn.
+claude_probe() {
+  local out pid i model=""
+  out=$(mktemp "${TMPDIR:-/tmp}/ahq-probe.XXXXXX") || return 1
+  ( cd "$HQ/state" && exec claude -p "x" --model "$1" --bare --strict-mcp-config --tools "" --max-turns 1 \
+      --no-session-persistence --output-format stream-json --verbose >"$out" 2>/dev/null ) &
+  pid=$!
+  for i in $(seq 1 200); do
+    model=$(grep -m1 '"subtype":"init"' "$out" 2>/dev/null | jq -r '.model // empty' 2>/dev/null)
+    [ -n "$model" ] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  rm -f "$out"
+  printf '%s' "$model"
+}

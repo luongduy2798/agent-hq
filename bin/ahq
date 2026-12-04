@@ -11,7 +11,7 @@ ahq plan [--project P]                  In đường dẫn file kế hoạch c�
 ahq list [--all] [STATUS]               Task đang mở của dự án hiện tại (--all: mọi dự án)
 ahq show ID                             Chi tiết task (ID: 12 hoặc T-12)
 ahq add --name "..." --spec "..." [--project P] [--epic epic/x] [--area "..."]
-       [--blocked-by ID,ID] [--model haiku|sonnet|opus|codex] [--effort low|medium|high|max]
+       [--blocked-by ID,ID] [--model haiku|sonnet|opus|codex|codex/<model>] [--effort low|medium|high|xhigh|max|ultra]
        [--autonomy Auto|"Ask first"] [--status Backlog|Waiting|Ready]
                                        Tạo task. Có --blocked-by thì mặc định Waiting, không thì Ready
 ahq update ID [--name|--spec|--area|--epic|--blocked-by|--model|--effort|--autonomy|--status ...]
@@ -40,6 +40,12 @@ ahq remove-project NAME [--delete-tasks] [--skip-board]
                                        --delete-tasks xóa hẳn), đóng planner, xóa worktree và state của dự án,
                                        cất plans/NAME.md vào plans/archive/, bỏ khỏi projects.conf.
                                        Không đụng thư mục repo và nhánh trên GitHub.
+ahq models [--refresh] [--sync]         JSON model trên máy: danh sách Codex (codex debug models, lưu tạm 6 giờ),
+                                       kèm mô tả (desc) và mức suy luận từng model, model mặc định của Codex, và alias
+                                       Claude -> model thật (haiku/sonnet/opus -> claude-...-x-y).
+                                       --refresh lấy lại danh sách Codex và dò lại alias Claude (mỗi alias một lần gọi rất
+                                       ngắn, chế độ --bare); --sync gửi lên board để web hiển thị và cho chọn.
+                                       Task chọn model codex/<slug> thì worker Codex chạy model đó
 ahq dispatch                            Chạy dispatcher ngay (giao task Ready/Resume, không chờ lượt 2 phút)
 ahq notify "tin nhắn"                   Gửi Telegram
 ahq open                                In địa chỉ web của board
@@ -662,6 +668,38 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
     [ -f "$HQ/state/paused" ] && die "Hệ thống đang tạm dừng (stop.sh). Chạy start.sh hoặc bấm Start trong app."
     /bin/bash "$HQ/dispatcher.sh" manual
     echo "Đã chạy dispatcher. Worker đang chạy: $(tmux list-windows -t workers -F '#W' 2>/dev/null | grep -c '^T-')" ;;
+
+  models)
+    refresh=""; sync=""
+    for a in "$@"; do case "$a" in --refresh) refresh=1 ;; --sync) sync=1 ;; *) die "Tham số không rõ: $a" ;; esac; done
+    cache="$HQ/state/codex-models.json"
+    if [ -n "$refresh" ] || [ -z "$(find "$cache" -mmin -360 2>/dev/null)" ]; then
+      out=$("$(codex_bin)" debug models 2>/dev/null | jq -c '
+        # Mỗi dòng model (luna, sol, astra, terra...) chỉ giữ bản mới nhất: gpt-6.2-sol thay cho gpt-6.1-sol, gpt-5.6-sol...
+        # Model không có tên dòng (vd gpt-5.5) bị bỏ. Thứ tự giữ theo priority của Codex.
+        [.models[]? | select(.visibility == "list")
+         | (.slug | capture("^(?<base>.*?)(?<ver>[0-9]+(\\.[0-9]+)*)-(?<family>[a-z]+)$")) as $p
+         | {slug, name: (.display_name // .slug), desc: (.description // ""),
+            efforts: [.supported_reasoning_levels[]?.effort], family: ($p.base + $p.family),
+            ver: ($p.ver | split(".") | map(tonumber)), priority: (.priority // 999)}]
+        | group_by(.family) | map(max_by(.ver)) | sort_by(.priority)
+        | map(del(.family, .ver, .priority))' 2>/dev/null)
+      if [ -n "$out" ] && [ "$out" != "[]" ]; then
+        printf '%s\n' "$out" > "$cache.tmp" && mv "$cache.tmp" "$cache"
+      fi
+    fi
+    # Alias Claude: dò khi --refresh, hoặc khi còn alias chưa biết (worker cũng ghi lại sau mỗi lần chạy)
+    for a in haiku sonnet opus; do
+      if [ -n "$refresh" ] || [ -z "$(claude_models | jq -r --arg a "$a" '.[$a] // ""')" ]; then
+        remember_claude_model "$a" "$(claude_probe "$a")" || true
+      fi
+    done
+    all=$(jq -n -c --argjson codex "$(cat "$cache" 2>/dev/null || echo '[]')" --argjson claude "$(claude_models)" \
+      --arg def "$(codex_default_model)" '{codex: $codex, codex_default: $def, claude: $claude}')
+    if [ -n "$sync" ]; then
+      api PUT models "$all" >/dev/null || die "Không gửi được danh sách lên board"
+    fi
+    printf '%s\n' "$all" ;;
 
   notify)
     notify "$*" && echo "Đã gửi." ;;

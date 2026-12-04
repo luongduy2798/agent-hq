@@ -643,6 +643,11 @@ pre.diff .del {
 .model-badge > span {
   padding: 0 6px;
 }
+.model-badge .model {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .model.m-haiku {
   background: #173426;
   color: #8fe0b5;
@@ -674,7 +679,11 @@ pre.diff .del {
 .effort.e-high {
   color: var(--warn);
 }
-.effort.e-max {
+.effort.e-xhigh {
+  color: #ff9f5a;
+}
+.effort.e-max,
+.effort.e-ultra {
   color: #ff8a7a;
 }
 

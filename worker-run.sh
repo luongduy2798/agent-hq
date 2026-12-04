@@ -83,9 +83,10 @@ Mức tự chủ: $AUTONOMY
 Lệnh test: ${TEST_CMD:-tự tìm trong repo}
 Planner cần nhắn khi hỏi: planner-$PROJECT"
 
-# Model "codex": chạy Codex CLI thay cho Claude. Ghi lại runner để lần chạy tiếp gọi đúng lệnh resume;
+# Model "codex" hoặc "codex/<model>": chạy Codex CLI thay cho Claude ("codex" dùng model trong config Codex). Ghi lại runner để lần chạy tiếp gọi đúng lệnh resume;
 # task đổi giữa Claude và Codex thì chạy mới (phiên cũ của bên kia không dùng được).
-RUNNER=claude; [ "$MODEL" = codex ] && RUNNER=codex
+RUNNER=claude; CODEX_MODEL=""
+case "$MODEL" in codex) RUNNER=codex ;; codex/*) RUNNER=codex; CODEX_MODEL="${MODEL#codex/}" ;; esac
 PREV_RUNNER=$(cat "$HQ/state/$KEY.runner" 2>/dev/null || echo claude)
 echo "$RUNNER" > "$HQ/state/$KEY.runner"
 
@@ -108,22 +109,6 @@ fi
 
 export AHQ_TASK_ID="$KEY" AHQ_PROJECT="$PROJECT"
 LOGJ_START=$(wc -l < "$LOGJ" 2>/dev/null || echo 0)
-
-# Máy có thể có nhiều bản codex (Homebrew, nvm...) và PATH trong tmux khác terminal: chọn bản mới nhất,
-# hoặc theo CODEX_BIN trong config.env
-codex_bin() {
-  if [ -n "$CODEX_BIN" ]; then echo "$CODEX_BIN"; return; fi
-  local c v best="" bestv=""
-  while IFS= read -r c; do
-    [ -x "$c" ] || continue
-    v=$("$c" --version 2>/dev/null | awk '{print $NF}')
-    [ -n "$v" ] || continue
-    if [ -z "$bestv" ] || [ "$(printf '%s\n%s\n' "$bestv" "$v" | sort -V | tail -n1)" != "$bestv" ]; then
-      best="$c"; bestv="$v"
-    fi
-  done < <({ which -a codex 2>/dev/null; ls -d "$HOME"/.nvm/versions/node/*/bin/codex 2>/dev/null; } | awk '!seen[$0]++')
-  echo "${best:-codex}"
-}
 
 # Commit thay đổi của worker Codex trong worktree: kết thúc merge epic đang dở (nếu có), rồi commit phần còn lại
 codex_commit() {
@@ -148,8 +133,10 @@ codex_commit() {
 
 if [ "$RUNNER" = codex ]; then
   CODEX=$(codex_bin)
-  say "Codex: $CODEX ($("$CODEX" --version 2>/dev/null))"
-  case "$EFFORT" in low|medium|high) CEFF="$EFFORT" ;; max) CEFF=xhigh ;; *) CEFF=medium ;; esac
+  RUN_MODEL="${CODEX_MODEL:-$(codex_default_model)}"
+  # Mức suy luận: giữ nguyên nếu model hỗ trợ, không thì lấy mức cao nhất model hỗ trợ mà không vượt quá
+  CEFF=$(effort_fit "$EFFORT" "$(codex_efforts "$RUN_MODEL")")
+  say "Codex: $CODEX ($("$CODEX" --version 2>/dev/null)), model ${RUN_MODEL:-theo config Codex}${CODEX_MODEL:+ (chọn trên task)}, suy luận $CEFF"
   # Sandbox workspace-write: Codex chỉ ghi được trong worktree, state/ và logs/ của HQ; có mạng vì lệnh ahq
   # gọi board. Codex luôn khóa thư mục .git nên không tự commit được: script lo phần git (merge epic khi
   # conflict, commit khi xong). Danh sách chặn lệnh của worker Claude không áp cho Codex.
@@ -158,6 +145,7 @@ if [ "$RUNNER" = codex ]; then
     -c 'sandbox_workspace_write.network_access=true'
     -c 'shell_environment_policy.inherit="all"'
     -c "model_reasoning_effort=\"$CEFF\"")
+  [ -n "$CODEX_MODEL" ] && CODEX_CFG+=(-m "$CODEX_MODEL")
   CODEX_RULES="Bạn là worker Codex của agent-hq, chạy trong sandbox: không ghi được thư mục .git.
 - KHÔNG chạy git add, commit, merge, rebase, stash, checkout hay push: sẽ lỗi. Hệ thống tự commit khi bạn xong.
 - Làm xong (đã sửa file, chạy test pass) thì chạy: ahq finish \$AHQ_TASK_ID \"<tóm tắt>\". Bỏ qua bước commit trong quy trình.
@@ -227,10 +215,11 @@ else
     SESSION_ARGS="--session-id $SID"
   fi
   update_task "$ID" "$(kv session_id "$SID")" "$(kv branch "$BRANCH")" || say "Cảnh báo: không ghi được Session ID lên board"
+  CEFF=$(effort_fit "$EFFORT" "low medium high xhigh max")
   # shellcheck disable=SC2086
   AHQ_ACTOR=worker claude -p "$PROMPT" $SESSION_ARGS \
     --name "$KEY" \
-    --model "$MODEL" --effort "$EFFORT" \
+    --model "$MODEL" --effort "$CEFF" \
     --permission-mode auto \
     --settings "$HQ/state/worker-settings.json" \
     --append-system-prompt-file "$HQ/skills/ahq-work/SKILL.md" \
@@ -255,8 +244,15 @@ else
   SUBTYPE=$(printf '%s' "$RESULT" | jq -r '.subtype // "unknown"' 2>/dev/null)
   RUN_COST=$(printf '%s' "$RESULT" | jq -r '.total_cost_usd // 0' 2>/dev/null)
   RUN_TURNS=$(printf '%s' "$RESULT" | jq -r '.num_turns // 0' 2>/dev/null)
+  # Model thật mà alias (sonnet, opus...) trỏ tới, lấy từ sự kiện init; đổi thì gửi bảng alias mới lên board
+  RUN_MODEL=$(tail -n +"$((LOGJ_START + 1))" "$LOGJ" | jq -R -r 'fromjson? | select(.type == "system" and .subtype == "init") | .model // empty' | tail -n1)
+  say "Model thật: ${RUN_MODEL:-không rõ}, suy luận $CEFF"
+  if remember_claude_model "$MODEL" "$RUN_MODEL"; then
+    ( nohup "$HQ/bin/ahq" models --sync >/dev/null 2>>"$HQ/logs/agent-hq.log" & ) >/dev/null 2>&1
+  fi
 fi
-RUN=$(jq -nc --arg c "${RUN_COST:-0}" --arg t "${RUN_TURNS:-0}" '{cost: ($c|tonumber? // 0), turns: ($t|tonumber? // 0)}')
+RUN=$(jq -nc --arg c "${RUN_COST:-0}" --arg t "${RUN_TURNS:-0}" --arg m "${RUN_MODEL:-}" \
+  '{cost: ($c|tonumber? // 0), turns: ($t|tonumber? // 0), model: $m}')
 api POST "tasks/$ID/run" "$RUN" >/dev/null || say "Cảnh báo: không ghi được số liệu"
 
 # Worker phải tự chuyển trạng thái (finish -> Review / Needs approval / Failed). Nếu chưa thì đánh dấu lỗi.

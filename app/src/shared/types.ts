@@ -7,15 +7,21 @@ export interface Project {
   test: string;
 }
 
+import type { MachineModels } from "./models";
+import { CLAUDE_EFFORTS } from "./models";
+
 /** Keys of config.env the app shows. Secrets come back only as "set or not". */
 export const MODELS = ["haiku", "sonnet", "opus", "codex"] as const;
-export const EFFORTS = ["low", "medium", "high", "max"] as const;
+export const EFFORTS = [...CLAUDE_EFFORTS, "ultra"] as const;
 
-type Option = { value: string; label: string };
+type Option = { value: string; label: string; title?: string };
 const MODEL_OPTIONS: Option[] = MODELS.map((m) => ({ value: m, label: m }));
 // Planner luôn là Claude (Remote Control, SendMessage, skill): không có codex
 const PLANNER_MODEL_OPTIONS: Option[] = MODEL_OPTIONS.filter((o) => o.value !== "codex");
-const EFFORT_OPTIONS: Option[] = EFFORTS.map((e) => ({ value: e, label: e }));
+const EFFORT_OPTIONS: Option[] = EFFORTS.map((e) => ({
+  value: e,
+  label: e === "xhigh" ? "xhigh (rất cao)" : e === "ultra" ? "ultra (chỉ một số model Codex; Claude dùng max)" : e,
+}));
 
 /** Fields with `options` are shown as a select instead of a text input. */
 export const CONFIG_FIELDS: readonly {
@@ -40,7 +46,7 @@ export const CONFIG_FIELDS: readonly {
     unset: "Chưa đặt (mặc định: Bật)",
   },
   { key: "DEFAULT_MODEL", label: "Model mặc định của worker", secret: false, options: MODEL_OPTIONS },
-  { key: "DEFAULT_EFFORT", label: "Effort mặc định của worker", secret: false, options: EFFORT_OPTIONS },
+  { key: "DEFAULT_EFFORT", label: "Mức suy luận mặc định của worker", secret: false, options: EFFORT_OPTIONS },
   { key: "WORKER_MAX_TURNS", label: "Số lượt tối đa mỗi lần chạy", secret: false },
   { key: "PLANNER_MODEL", label: "Model của planner", secret: false, options: PLANNER_MODEL_OPTIONS },
   {
@@ -68,6 +74,8 @@ export interface TaskBrief {
   status: string;
   model: string;
   effort: string;
+  /** Model thật lần chạy gần nhất (claude-sonnet-5-5, gpt-6.2-sol...). */
+  run_model: string;
 }
 
 export interface AppState {
@@ -189,6 +197,8 @@ export interface AgentHQApi {
   readLog(key: string): Promise<string>;
   boardSummary(): Promise<BoardSummary | null>;
   epics(): Promise<EpicInfo[]>;
+  /** Model trên máy (ahq models): Codex, alias Claude -> model thật. */
+  models(): Promise<MachineModels>;
   epicDiff(project: string, epic: string): Promise<EpicDiff>;
   epicAction(project: string, epic: string, action: EpicAction): Promise<ActionResult>;
   boardBounds(bounds: Bounds | null): void;
