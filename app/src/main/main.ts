@@ -29,6 +29,7 @@ import {
 } from "./board";
 import {
   appState,
+  readProjects,
   epicDiff,
   epicPr,
   epicPrepare,
@@ -180,6 +181,18 @@ function registerIpc() {
       );
       await run("/bin/bash", [join(hqDir(), "bin/ahq"), "sync-projects"]);
       return appState();
+    }),
+  );
+  ipcMain.handle(
+    "projects:remove",
+    guard(async (_e, name: string, deleteTasks: boolean) => {
+      const project = String(name ?? "");
+      if (!readProjects().some((p) => p.name === project)) throw new Error(`Không có dự án ${project} trong projects.conf`);
+      const args = [join(hqDir(), "bin/ahq"), "remove-project", project];
+      if (deleteTasks === true) args.push("--delete-tasks");
+      const result = await run("/bin/bash", args, { timeout: 180000 });
+      if (result.code !== 0) throw new Error(result.output.trim() || `ahq remove-project lỗi (exit ${result.code})`);
+      return { output: result.output.trim(), state: await appState() };
     }),
   );
   ipcMain.handle(

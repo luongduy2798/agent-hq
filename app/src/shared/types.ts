@@ -174,6 +174,8 @@ export interface AgentHQApi {
   saveConfig(values: Record<string, string>): Promise<AppState>;
   saveProjects(projects: Project[]): Promise<AppState>;
   pickRepo(): Promise<string | null>;
+  /** Remove a saved project everywhere (board, planner, worktrees, state); the repo itself is untouched. */
+  removeProject(name: string, deleteTasks: boolean): Promise<{ output: string; state: AppState }>;
   status(): Promise<SystemStatus>;
   run(action: Action): Promise<ActionResult>;
   dispatcher(): Promise<DispatcherInfo | null>;

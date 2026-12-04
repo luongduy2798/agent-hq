@@ -43,6 +43,7 @@ Cài tay:
 1. `brew install tmux gh jq`, rồi `gh auth login`. Claude Code phải đã đăng nhập.
 2. `cd ~/agent-hq && ./install.sh`. Lần đầu nó tạo `config.env` và `projects.conf` rồi dừng.
 3. Sửa `projects.conf`, mỗi dòng: `tên|đường dẫn repo|nhánh chính|lệnh test`. Repo nên nằm ngoài Documents/Desktop/Downloads. macOS không cho tiến trình launchd đọc các thư mục đó. Khi tmux đang chạy (mở từ app hoặc Terminal), lượt định kỳ của dispatcher tự chuyển sang tmux để có quyền. Nếu git vẫn không đọc được repo thì lệnh dọn bỏ qua dự án đó, không xóa gì.
+   Xóa dự án: nút **Xóa** ở tab Cài đặt của app, hoặc `ahq remove-project <tên> [--delete-tasks]`. Lệnh đóng planner, xóa worktree và state của dự án, cất `plans/<tên>.md` vào `plans/archive/`, bỏ khỏi `projects.conf` và xóa dự án trên board (mặc định hủy task còn mở và giữ task cũ để tra cứu; `--delete-tasks` xóa hẳn). Thư mục repo và nhánh trên GitHub giữ nguyên.
 4. **Board:** dựng [agent-hq-board](https://github.com/luongduy2798/agent-hq-board) theo README của repo đó (`make setup && make up` trên Ubuntu, hoặc `npm run dev` ở local). Điền `AHQ_URL` và `AHQ_TOKEN` (giá trị `API_TOKEN` trong `.env` của board) vào `config.env`.
 5. **Telegram:**
    1. Nhắn @BotFather, `/newbot`, rồi điền token vào `TELEGRAM_BOT_TOKEN`.

@@ -19,6 +19,7 @@ const api: AgentHQApi = {
   saveConfig: (values) => ipcRenderer.invoke("config:save", values),
   saveProjects: (projects) => ipcRenderer.invoke("projects:save", projects),
   pickRepo: () => ipcRenderer.invoke("projects:pickRepo"),
+  removeProject: (name, deleteTasks) => ipcRenderer.invoke("projects:remove", name, deleteTasks),
   status: () => ipcRenderer.invoke("system:status"),
   run: (action) => ipcRenderer.invoke("system:run", action),
   dispatcher: () => ipcRenderer.invoke("dispatcher:state"),

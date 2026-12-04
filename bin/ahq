@@ -35,6 +35,11 @@ ahq cleanup [EPIC] [--project P | --all] [--dry-run]
 ahq try EPIC [--project P]              Đưa thư mục repo chính sang code mới nhất của epic để chạy thử (detached HEAD;
                                        giữ file không track như .env, node_modules). Chạy lại để cập nhật bản thử.
 ahq try --back [--project P]           Đưa repo chính về nhánh trước khi thử
+ahq remove-project NAME [--delete-tasks] [--skip-board]
+                                       Xóa dự án: trên board (mặc định hủy task còn mở, giữ task để tra cứu;
+                                       --delete-tasks xóa hẳn), đóng planner, xóa worktree và state của dự án,
+                                       cất plans/NAME.md vào plans/archive/, bỏ khỏi projects.conf.
+                                       Không đụng thư mục repo và nhánh trên GitHub.
 ahq dispatch                            Chạy dispatcher ngay (giao task Ready/Resume, không chờ lượt 2 phút)
 ahq notify "tin nhắn"                   Gửi Telegram
 ahq open                                In địa chỉ web của board
@@ -562,6 +567,86 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
 
   _refresh-prs) # nội bộ: ahq epics gọi ở nền
     load_project "$1"; refresh_prs ;;
+
+  remove-project)
+    name=""; del=""; skip_board=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --delete-tasks) del=1; shift ;;
+        --skip-board) skip_board=1; shift ;;
+        -*) die "Tham số không rõ: $1" ;;
+        *) name="$1"; shift ;;
+      esac
+    done
+    [ -n "$name" ] || die "Dùng: ahq remove-project NAME [--delete-tasks] [--skip-board]"
+    case "$name" in *[!A-Za-z0-9._-]*) die "Tên dự án không hợp lệ: $name" ;; esac
+    # Repo của dự án: theo projects.conf, hoặc (dự án đã bỏ khỏi conf) theo worktree planner còn sót
+    repo=""
+    if project_names | grep -qxF "$name"; then
+      load_project "$name"; repo="$REPO_DIR"
+    elif [ -d "$HQ/worktrees/planner-$name" ]; then
+      repo=$(git -C "$HQ/worktrees/planner-$name" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+      repo="${repo%/.git}"
+    fi
+    PROJECT="$name"
+    # Task của dự án (lấy trước khi xóa trên board) để dọn worktree, state, log
+    keys=$(api GET "tasks?project=$(uri "$name")" 2>/dev/null | jq -r '.[] | .key' 2>/dev/null)
+    running_w=""
+    for k in $keys; do tmux list-windows -t workers -F '#W' 2>/dev/null | grep -qxF "$k" && running_w="$running_w $k"; done
+    [ -z "$running_w" ] || die "Worker đang chạy cho dự án $name:$running_w. Chờ xong hoặc dừng hệ thống trước."
+    if [ -z "$skip_board" ]; then
+      res=$(api DELETE "projects/$(uri "$name")?tasks=$([ -n "$del" ] && echo delete || echo cancel)") \
+        || die "Chưa xóa được trên board (board cũ chưa có chức năng này thì deploy lại board, hoặc thêm --skip-board)."
+      if [ -n "$del" ]; then echo "Board: đã xóa dự án và $(printf '%s' "$res" | jq -r .deleted) task."
+      else echo "Board: đã xóa dự án, hủy $(printf '%s' "$res" | jq -r .cancelled) task còn mở, giữ task cũ để tra cứu."; fi
+    fi
+    # Planner
+    if tmux list-windows -t planner -F '#W' 2>/dev/null | grep -qxF "$name"; then
+      tmux kill-window -t "planner:$name" && echo "Đã đóng planner của $name."
+    fi
+    # Worktree trong agent-hq của repo này (planner, epic, task)
+    if [ -n "$repo" ] && git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+      repo_lock || exit 1
+      # Đang thử epic ở repo chính thì đưa repo về nhánh cũ nếu sạch
+      prev=$(try_get prev)
+      if [ -n "$prev" ]; then
+        if [ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] && git -C "$repo" checkout -q "$prev" 2>/dev/null; then
+          echo "Repo $repo đã về $prev (đang thử epic)."
+        else
+          echo "Lưu ý: repo $repo vẫn đang ở code thử của epic (detached). Tự checkout lại nhánh bạn muốn."
+        fi
+      fi
+      git -C "$repo" worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r w; do
+        case "$w" in "$HQ/worktrees/"*)
+          git -C "$repo" worktree remove --force --force "$w" 2>/dev/null && echo "Đã xóa worktree ${w#$HQ/}" ;;
+        esac
+      done
+      git -C "$repo" worktree prune 2>/dev/null
+      repo_unlock
+    else
+      [ -d "$HQ/worktrees/planner-$name" ] && echo "Lưu ý: không đọc được repo của $name, giữ lại worktrees/planner-$name."
+    fi
+    # State và log
+    rm -f "$HQ/state/planner-$name.sid" "$HQ/state/try-$name" "$HQ/state/prs-$name.json" "$HQ/state/prs-$name.json.tmp" \
+      "$HQ/state/epic-$name-"*.done
+    rmdir "$HQ/state/prs-$name.lock" "$HQ/state/cleanup-$name-"*.lock 2>/dev/null
+    for k in $keys; do
+      rm -f "$HQ/state/$k.id" "$HQ/state/$k.summary" "$HQ/state/$k.conflicts"
+      [ -n "$del" ] && rm -f "$HQ/logs/$k".*
+    done
+    # File kế hoạch cất vào plans/archive/
+    if [ -f "$HQ/plans/$name.md" ]; then
+      mkdir -p "$HQ/plans/archive"
+      mv "$HQ/plans/$name.md" "$HQ/plans/archive/$name-$(date +%Y%m%d-%H%M%S).md" && echo "Đã cất plans/$name.md vào plans/archive/."
+    fi
+    # Bỏ khỏi projects.conf (giữ chú thích và các dự án khác)
+    if project_names | grep -qxF "$name"; then
+      awk -F'|' -v n="$name" '$1 != n' "$HQ/projects.conf" > "$HQ/projects.conf.tmp" && mv "$HQ/projects.conf.tmp" "$HQ/projects.conf"
+      echo "Đã bỏ $name khỏi projects.conf."
+    fi
+    log "xóa dự án $name${del:+ (xóa task)}"
+    echo "Xong. Thư mục repo${repo:+ $repo} và nhánh trên GitHub giữ nguyên."
+    ;;
 
   dispatch)
     [ -f "$HQ/state/paused" ] && die "Hệ thống đang tạm dừng (stop.sh). Chạy start.sh hoặc bấm Start trong app."

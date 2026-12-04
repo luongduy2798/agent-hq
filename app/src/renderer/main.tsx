@@ -1112,6 +1112,27 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
       setBusy(false);
     }
   };
+  // Dự án đã lưu đang chờ xác nhận xóa (dòng mới chưa lưu thì bỏ khỏi bảng luôn)
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [deleteTasks, setDeleteTasks] = useState(false);
+  const [removeOutput, setRemoveOutput] = useState("");
+  const removeProject = async () => {
+    if (!removing) return;
+    setBusy(true);
+    setNotice(null);
+    setRemoveOutput("");
+    try {
+      const result = await api.removeProject(removing, deleteTasks);
+      setState(result.state);
+      setRemoveOutput(result.output);
+      setNotice({ ok: true, text: `Đã xóa dự án ${removing}` });
+      setRemoving(null);
+    } catch (e) {
+      setNotice({ ok: false, text: message(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
   const editProject = (i: number, patch: Partial<Project>) =>
     setProjects((ps) => ps.map((p, j) => (j === i ? { ...p, ...patch } : p)));
 
@@ -1219,7 +1240,17 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
                       <input value={p.test} placeholder="npm test" onChange={(e) => editProject(i, { test: e.target.value })} />
                     </td>
                     <td>
-                      <button className="danger" onClick={() => setProjects(projects.filter((_, j) => j !== i))}>
+                      <button
+                        className="danger"
+                        disabled={busy}
+                        onClick={() => {
+                          if (state.projects.some((s) => s.name === p.name)) {
+                            setRemoving(p.name);
+                            setDeleteTasks(false);
+                            setRemoveOutput("");
+                          } else setProjects(projects.filter((_, j) => j !== i));
+                        }}
+                      >
                         Xóa
                       </button>
                     </td>
@@ -1227,6 +1258,33 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
                 ))}
               </tbody>
             </table>
+            {removing && (
+              <div className="remove-project">
+                <b>Xóa dự án {removing}?</b>
+                <p className="muted">
+                  Đóng planner, xóa worktree và file state của dự án, cất <code>plans/{removing}.md</code> vào{" "}
+                  <code>plans/archive/</code>, bỏ khỏi projects.conf và xóa trên board. Thư mục repo và nhánh trên GitHub giữ
+                  nguyên. Không xóa được khi còn worker đang chạy task của dự án.
+                </p>
+                <label className="radio">
+                  <input type="radio" checked={!deleteTasks} onChange={() => setDeleteTasks(false)} />
+                  Giữ task trên board để tra cứu (task còn mở chuyển sang Cancelled)
+                </label>
+                <label className="radio">
+                  <input type="radio" checked={deleteTasks} onChange={() => setDeleteTasks(true)} />
+                  Xóa hẳn mọi task của dự án trên board (kèm log)
+                </label>
+                <div className="inline">
+                  <button className="danger" disabled={busy} onClick={removeProject}>
+                    {busy ? "Đang xóa…" : `Xóa ${removing}`}
+                  </button>
+                  <button disabled={busy} onClick={() => setRemoving(null)}>
+                    Thôi
+                  </button>
+                </div>
+              </div>
+            )}
+            {removeOutput && <pre className="output">{removeOutput}</pre>}
             <div className="inline">
               <button onClick={() => setProjects([...projects, { name: "", path: "", branch: "main", test: "" }])}>
                 + Thêm dự án

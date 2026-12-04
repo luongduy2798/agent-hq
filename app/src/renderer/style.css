@@ -825,3 +825,20 @@ pre.diff .del {
   gap: 12px;
   justify-items: center;
 }
+
+.remove-project {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid #5a2a2c;
+  border-radius: 8px;
+  background: #221516;
+}
+.remove-project p {
+  margin: 6px 0 10px;
+}
+.remove-project .radio {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 4px 0;
+}
