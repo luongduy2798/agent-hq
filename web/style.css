@@ -1,5 +1,6 @@
 :root {
   font-family:
+    "IBM Plex Sans",
     Inter,
     ui-sans-serif,
     system-ui,
@@ -7,19 +8,19 @@
     BlinkMacSystemFont,
     "Segoe UI",
     sans-serif;
-  color: #e6e8eb;
-  background: #101215;
+  color: #f5efe6;
+  background: #14110f;
   font-size: 14px;
   color-scheme: dark;
-  --border: #2a2d32;
-  --muted: #9298a2;
-  --accent: #ec925b;
-  --surface: #191c20;
-  --surface-2: #202328;
-  --warn: #e5b84b;
-  --danger: #e06c6c;
-  --ok: #6cc28a;
-  --info: #6aa7e8;
+  --border: #322c27;
+  --muted: #a89f92;
+  --accent: #d97757;
+  --surface: #1c1815;
+  --surface-2: #241f1b;
+  --warn: #e8b04a;
+  --danger: #f28b8b;
+  --ok: #5cc38a;
+  --info: #8db4ff;
 }
 * {
   box-sizing: border-box;
@@ -618,4 +619,108 @@ button.refresh:disabled {
   .dispatcher::after {
     transition: none;
   }
+}
+
+/* ---------- Theme v2: nền tối ấm, nhấn đất nung (khớp app Agent HQ) ---------- */
+body {
+  background: radial-gradient(900px 500px at 85% -10%, rgba(217, 119, 87, 0.1), transparent 60%), #14110f;
+  min-height: 100vh;
+}
+code,
+.card-meta code {
+  font-family: "JetBrains Mono", Menlo, monospace;
+}
+button {
+  border-color: var(--border);
+  background: var(--surface-2);
+  border-radius: 9px;
+}
+button:hover {
+  border-color: #4a413a;
+  background: #2c2621;
+}
+button.primary {
+  background: linear-gradient(180deg, #e8946f, #d97757);
+  border-color: #d97757;
+  color: #1f0e07;
+  font-weight: 600;
+  box-shadow: 0 6px 16px rgba(217, 119, 87, 0.28);
+}
+button.primary:hover {
+  background: linear-gradient(180deg, #f0a27f, #e08463);
+}
+input,
+select,
+textarea {
+  border-radius: 9px;
+}
+.top {
+  padding: 14px 24px;
+}
+.brand h1 {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.badge {
+  background: rgba(232, 176, 74, 0.16);
+  color: #f0c878;
+}
+.board {
+  gap: 14px;
+  padding: 18px 24px;
+}
+.column {
+  flex: 0 0 284px;
+  background: rgba(255, 255, 255, 0.015);
+  border-radius: 14px;
+}
+.column h2 {
+  font-size: 13.5px;
+  padding: 13px 14px;
+}
+.column h2 small {
+  margin-left: 0;
+  background: var(--surface-2);
+  border-radius: 9px;
+  padding: 0 8px;
+}
+.cards {
+  gap: 10px;
+  padding: 0 10px 12px;
+}
+.card {
+  border-left: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 12px 13px;
+  gap: 8px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 10px 28px rgba(0, 0, 0, 0.28);
+  position: relative;
+}
+.card::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--tone);
+}
+.card:hover {
+  border-color: #4a413a;
+  border-left-color: #4a413a;
+}
+.card.status-needs-approval {
+  background: #2a2318;
+}
+.card-name {
+  font-weight: 600;
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+.drawer,
+.dialog {
+  background: #1c1815;
+  border-color: var(--border);
 }
