@@ -724,3 +724,198 @@ textarea {
   background: #1c1815;
   border-color: var(--border);
 }
+
+/* ---------- Thanh trên cùng gọn một hàng ---------- */
+.top {
+  height: 60px;
+  padding: 0 20px;
+  flex-wrap: nowrap;
+  gap: 16px;
+  background: rgba(20, 17, 15, 0.6);
+}
+.top-left,
+.top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.top-left {
+  flex: 1;
+}
+.top-title {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  margin: 0 6px 0 0;
+  white-space: nowrap;
+}
+.top button,
+.top select,
+.top .search,
+.top .toggle,
+.top .dispatcher {
+  height: 34px;
+  box-sizing: border-box;
+}
+.top button {
+  padding: 0 13px;
+  white-space: nowrap;
+}
+.project-select {
+  width: 170px;
+  padding: 0 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.search {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 230px;
+  min-width: 120px;
+  flex-shrink: 1;
+}
+.search svg {
+  position: absolute;
+  left: 10px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.search input {
+  width: 100%;
+  height: 100%;
+  padding: 0 10px 0 31px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.toggle {
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.toggle.on {
+  color: var(--text, #f5efe6);
+  border-color: rgba(217, 119, 87, 0.5);
+  background: rgba(217, 119, 87, 0.12);
+}
+.toggle input {
+  accent-color: #d97757;
+  margin: 0;
+}
+.dispatcher {
+  padding: 0 11px;
+  border-color: var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+}
+.dispatcher::after {
+  background: var(--accent);
+}
+.dispatcher-count {
+  font-family: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  font-weight: 500;
+}
+.dispatcher-group {
+  display: inline-flex;
+}
+.dispatcher-group .dispatcher {
+  border-radius: 9px 0 0 9px;
+}
+.dispatcher-group .icon-btn {
+  border-radius: 0 9px 9px 0;
+  border-left: 0;
+  color: var(--accent);
+}
+.icon-btn {
+  width: 34px;
+  padding: 0 !important;
+  display: inline-grid;
+  place-items: center;
+}
+button.refresh {
+  min-width: 58px;
+}
+button.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+button.ghost:hover {
+  border-color: var(--border);
+  color: var(--text, #f5efe6);
+}
+@media (max-width: 1100px) {
+  .search {
+    width: 160px;
+  }
+  .project-select {
+    width: 140px;
+  }
+}
+
+/* ---------- Cột cao hết màn hình để dễ kéo thả ---------- */
+.app {
+  min-height: 0;
+}
+.board {
+  align-items: stretch;
+  min-height: 0;
+}
+.column {
+  max-height: none;
+  min-height: 0;
+}
+.column .cards {
+  flex: 1;
+  min-height: 0;
+  align-content: start;
+}
+
+/* Trong app Mac: kéo thanh trên cùng để di chuyển cửa sổ */
+.top.embedded {
+  -webkit-app-region: drag;
+}
+.top.embedded button,
+.top.embedded select,
+.top.embedded input,
+.top.embedded label,
+.top.embedded .dispatcher {
+  -webkit-app-region: no-drag;
+}
+.top .badge {
+  white-space: nowrap;
+}
+.top .search {
+  min-width: 150px;
+}
+.top .project-select,
+.top .toggle,
+.top-title,
+.top .badge {
+  flex-shrink: 0;
+}
+.top .project-select {
+  width: 150px;
+}
+.top .search {
+  min-width: 110px;
+  flex: 0 1 230px;
+}
+.top-left {
+  overflow: hidden;
+}
+@media (max-width: 1200px) {
+  .top.embedded .top-title,
+  .top .dispatcher-label {
+    display: none;
+  }
+  .top .project-select {
+    width: 140px;
+  }
+}

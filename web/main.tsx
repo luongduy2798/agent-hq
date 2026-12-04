@@ -695,6 +695,20 @@ function RefreshButton({
   );
 }
 
+/** Cầu nối do app Agent HQ trên Mac gắn vào khi board chạy bên trong app. */
+interface AgentHQAppBridge {
+  embedded: true;
+  ready(): void;
+  dispatch(): Promise<{ code: number; output: string }>;
+  openExternal(): void;
+}
+declare global {
+  interface Window {
+    agentHQApp?: AgentHQAppBridge;
+  }
+}
+const appBridge = typeof window !== "undefined" ? window.agentHQApp : undefined;
+
 interface DispatcherState {
   interval: number | null;
   last_run_at: string | null;
@@ -719,7 +733,16 @@ const clock = (iso: string) =>
  * Lượt tự động tiếp theo của dispatcher (chạy trên máy Mac). Task kéo sang Ready trên web
  * sẽ được nhận ở lượt đó; trong app Mac có nút chạy ngay.
  */
-function DispatcherStatus({ state }: { state: DispatcherState | null }) {
+function DispatcherStatus({
+  state,
+  onRan,
+  onError,
+}: {
+  state: DispatcherState | null;
+  onRan?: () => void;
+  onError?: (text: string) => void;
+}) {
+  const [running, setRunning] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -751,7 +774,20 @@ function DispatcherStatus({ state }: { state: DispatcherState | null }) {
     "Các lượt gần đây:",
     ...state.recent.map((r) => `${clock(r.at)}  ${TRIGGER_LABEL[r.trigger] ?? r.trigger}`),
   ].join("\n");
-  return (
+  const runNow = async () => {
+    if (!appBridge) return;
+    setRunning(true);
+    try {
+      const result = await appBridge.dispatch();
+      if (result.code !== 0) onError?.(result.output.split("\n").slice(-2).join(" ") || `exit ${result.code}`);
+      else onRan?.();
+    } catch (e) {
+      onError?.(message(e));
+    } finally {
+      setRunning(false);
+    }
+  };
+  const pill = (
     <span
       className={`dispatcher ${late || state.paused ? "late" : ""}`}
       title={title}
@@ -762,7 +798,24 @@ function DispatcherStatus({ state }: { state: DispatcherState | null }) {
       }
     >
       <span className="dispatcher-label">Dispatcher</span>
-      <span className="dispatcher-count">{text}</span>
+      <span className="dispatcher-count">{running ? "đang chạy…" : text}</span>
+    </span>
+  );
+  if (!appBridge) return pill;
+  return (
+    <span className="dispatcher-group">
+      {pill}
+      <button
+        className="icon-btn"
+        disabled={running || state.paused}
+        onClick={() => void runNow()}
+        title="Chạy dispatcher ngay trên máy Mac"
+        aria-label="Chạy dispatcher ngay"
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M5 3l8 5-8 5z" fill="currentColor" />
+        </svg>
+      </button>
     </span>
   );
 }
@@ -778,6 +831,8 @@ function Board({ onLogout }: { onLogout: () => void }) {
   const [open, setOpen] = useState<Task | "new" | null>(null);
   const [toast, setToast] = useState("");
   const [dispatcher, setDispatcher] = useState<DispatcherState | null>(null);
+  // Báo app Mac rằng board hỗ trợ chạy bên trong app, để app ẩn thanh công cụ trùng của nó
+  useEffect(() => appBridge?.ready(), []);
 
   const load = useCallback(async () => {
     try {
@@ -892,25 +947,35 @@ function Board({ onLogout }: { onLogout: () => void }) {
 
   return (
     <div className="app">
-      <header className="top">
-        <div className="brand">
-          <h1>agent-hq</h1>
+      <header className={appBridge ? "top embedded" : "top"}>
+        <div className="top-left">
+          <h1 className="top-title">{appBridge ? "Board" : "agent-hq"}</h1>
           {pending > 0 && <span className="badge">{pending} câu hỏi chờ</span>}
-        </div>
-        <div className="controls">
-          <select value={project} onChange={(e) => setProject(e.target.value)}>
+          <select
+            className="project-select"
+            value={project}
+            onChange={(e) => setProject(e.target.value)}
+            aria-label="Lọc theo dự án"
+          >
             <option value="">Mọi dự án</option>
             {projects.map((p) => (
               <option key={p}>{p}</option>
             ))}
           </select>
-          <input
-            type="search"
-            placeholder="Tìm T-12, tên, epic…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          <label className="toggle">
+          <span className="search">
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+              <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+            <input
+              type="search"
+              placeholder="Tìm T-12, tên, epic…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Tìm task"
+            />
+          </span>
+          <label className={showClosed ? "toggle on" : "toggle"}>
             <input
               type="checkbox"
               checked={showClosed}
@@ -918,16 +983,35 @@ function Board({ onLogout }: { onLogout: () => void }) {
             />
             Failed/Cancelled
           </label>
-          <DispatcherStatus state={dispatcher} />
+        </div>
+        <div className="top-right">
+          <DispatcherStatus
+            state={dispatcher}
+            onRan={() => void refresh(true)}
+            onError={setToast}
+          />
           <RefreshButton
             nextAt={nextAt}
             busy={refreshing}
             onClick={() => void refresh(true)}
           />
+          {appBridge && (
+            <button
+              className="icon-btn"
+              onClick={() => appBridge.openExternal()}
+              title="Mở board trong trình duyệt"
+              aria-label="Mở board trong trình duyệt"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M9 2.5h4.5V7M13.5 2.5L7.5 8.5M12 9.5v4H2.5V4h4" />
+              </svg>
+            </button>
+          )}
           <button className="primary" onClick={() => setOpen("new")}>
             + Task
           </button>
           <button
+            className="ghost"
             onClick={async () => {
               await api("/logout", "POST").catch(() => undefined);
               onLogout();
