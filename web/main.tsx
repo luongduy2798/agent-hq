@@ -108,11 +108,11 @@ function actualModel(model: string, m: MachineModels, runModel = "") {
   return m.claude[model] ?? "";
 }
 
-/** Nhãn ngắn: "Sonnet 5.5", "codex · GPT-6.2-Sol"; chưa biết model thật thì dùng tên alias. */
+/** Nhãn ngắn trên thẻ: "Sonnet 5.5"; Codex ghi tên model (gpt-6-luna), màu nhãn cho biết là Codex. */
 function modelLabel(model: string, m: MachineModels, runModel = "") {
   if (!model) return "mặc định";
   const actual = actualModel(model, m, runModel);
-  if (isCodex(model)) return `codex · ${actual ? prettyModel(actual, m) : "mặc định trên máy"}`;
+  if (isCodex(model)) return actual || "codex";
   return actual ? prettyModel(actual, m) : model;
 }
 

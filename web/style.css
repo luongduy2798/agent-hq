@@ -293,6 +293,21 @@ label {
   align-items: center;
   flex-wrap: wrap;
 }
+/* Mã task, dự án, model trên một dòng: tên dự án dài thì rút gọn, không đẩy nhãn model xuống dòng */
+.card-top {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.card-top > code,
+.card-top .model-badge {
+  flex-shrink: 0;
+}
+.card-top .tag {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .card-name {
   line-height: 1.4;
   overflow-wrap: anywhere;
