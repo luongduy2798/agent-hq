@@ -1,0 +1,203 @@
+import {
+  type BrowserWindow,
+  Menu,
+  Notification,
+  Tray,
+  WebContentsView,
+  app,
+  nativeImage,
+  shell,
+} from "electron";
+import type { Action, BoardSummary, Bounds } from "../shared/types";
+import { readConfig } from "./hq";
+
+// ---------- Embedded board ----------
+// The board refuses iframes (X-Frame-Options DENY), so it runs in its own view
+// laid over the renderer's board area. Its login lives in a persistent partition.
+let view: WebContentsView | null = null;
+let loadedUrl = "";
+
+function boardUrl() {
+  return (readConfig().AHQ_URL || "").replace(/\/$/, "");
+}
+
+function sameOrigin(url: string) {
+  try {
+    return new URL(url).origin === new URL(boardUrl()).origin;
+  } catch {
+    return false;
+  }
+}
+
+export function attachBoard(win: BrowserWindow) {
+  view = new WebContentsView({
+    webPreferences: {
+      partition: "persist:board",
+      sandbox: true,
+      contextIsolation: true,
+    },
+  });
+  view.setBackgroundColor("#111316");
+  view.setVisible(false);
+  win.contentView.addChildView(view);
+  const contents = view.webContents;
+  contents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) shell.openExternal(url);
+    return { action: "deny" };
+  });
+  contents.on("will-navigate", (event, url) => {
+    if (!sameOrigin(url)) {
+      event.preventDefault();
+      if (/^https?:/.test(url)) shell.openExternal(url);
+    }
+  });
+}
+
+export function setBoardBounds(bounds: Bounds | null) {
+  if (!view) return;
+  if (!bounds || bounds.width < 10 || bounds.height < 10) {
+    view.setVisible(false);
+    return;
+  }
+  const url = boardUrl();
+  if (url && url !== loadedUrl) {
+    loadedUrl = url;
+    view.webContents.loadURL(url).catch(() => {
+      /* shown as the board's own error page */
+    });
+  }
+  view.setBounds({
+    x: Math.round(bounds.x),
+    y: Math.round(bounds.y),
+    width: Math.round(bounds.width),
+    height: Math.round(bounds.height),
+  });
+  view.setVisible(true);
+}
+
+export function reloadBoard() {
+  if (!view) return;
+  const url = boardUrl();
+  if (url && url !== loadedUrl) {
+    loadedUrl = url;
+    view.webContents.loadURL(url).catch(() => {});
+  } else view.webContents.reload();
+}
+
+export function openBoardExternal() {
+  const url = boardUrl();
+  if (url) shell.openExternal(url);
+}
+
+// ---------- Poller, notifications, tray ----------
+interface Task {
+  key: string;
+  name: string;
+  project: string;
+  status: string;
+  question: string;
+}
+
+let lastSummary: BoardSummary | null = null;
+let seen: Set<string> | null = null;
+let tray: Tray | null = null;
+
+export async function fetchSummary(): Promise<BoardSummary> {
+  const { AHQ_URL, AHQ_TOKEN } = readConfig();
+  if (!AHQ_URL || !AHQ_TOKEN)
+    return { ok: false, error: "Chưa đặt AHQ_URL/AHQ_TOKEN", needs: [], failed: [], running: 0, review: 0 };
+  try {
+    const response = await fetch(`${AHQ_URL.replace(/\/$/, "")}/api/tasks?open=1`, {
+      headers: { Authorization: `Bearer ${AHQ_TOKEN}`, "X-AHQ-Actor": "app" },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const tasks = (await response.json()) as Task[];
+    return {
+      ok: true,
+      needs: tasks
+        .filter((t) => t.status === "Needs approval")
+        .map((t) => ({ key: t.key, name: t.name, project: t.project, question: t.question || "" })),
+      failed: tasks.filter((t) => t.status === "Failed").map((t) => ({ key: t.key, name: t.name })),
+      running: tasks.filter((t) => t.status === "In progress").length,
+      review: tasks.filter((t) => t.status === "Review").length,
+    };
+  } catch (error) {
+    return { ok: false, error: (error as Error).message, needs: [], failed: [], running: 0, review: 0 };
+  }
+}
+
+interface PollerHooks {
+  show(tab: string): void;
+  broadcast(summary: BoardSummary): void;
+  action(action: Action): void;
+}
+
+export function startPoller(hooks: PollerHooks) {
+  tray = new Tray(nativeImage.createEmpty());
+  tray.setTitle("AHQ");
+  tray.setToolTip("Agent HQ");
+  updateTray(hooks);
+  const tick = async () => {
+    const summary = await fetchSummary();
+    if (summary.ok) notifyNew(summary, hooks);
+    lastSummary = summary;
+    hooks.broadcast(summary);
+    updateTray(hooks);
+  };
+  tick();
+  setInterval(tick, 30000);
+  return tick;
+}
+
+export const currentSummary = () => lastSummary;
+
+function notifyNew(summary: BoardSummary, hooks: PollerHooks) {
+  const items = [
+    ...summary.needs.map((t) => ({ id: `q:${t.key}:${t.question}`, title: `${t.key} cần trả lời`, body: `${t.name}\n${t.question}` })),
+    ...summary.failed.map((t) => ({ id: `f:${t.key}`, title: `${t.key} lỗi`, body: t.name })),
+  ];
+  const first = seen === null;
+  const next = new Set(items.map((i) => i.id));
+  if (!first && Notification.isSupported())
+    for (const item of items)
+      if (!seen!.has(item.id)) {
+        const note = new Notification({ title: item.title, body: item.body.slice(0, 200) });
+        note.on("click", () => hooks.show("board"));
+        note.show();
+      }
+  seen = next;
+}
+
+function updateTray(hooks: PollerHooks) {
+  if (!tray) return;
+  const s = lastSummary;
+  const waiting = s?.needs.length ?? 0;
+  const failed = s?.failed.length ?? 0;
+  tray.setTitle(waiting ? `AHQ ❓${waiting}` : failed ? `AHQ ⚠${failed}` : "AHQ");
+  if (app.dock) app.dock.setBadge(waiting ? String(waiting) : "");
+  const questions = (s?.needs ?? []).slice(0, 10).map((t) => ({
+    label: `${t.key} · ${t.name}`.slice(0, 60),
+    click: () => hooks.show("board"),
+  }));
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "Mở Agent HQ", click: () => hooks.show("board") },
+      {
+        label: s?.ok
+          ? `${s.running} đang chạy · ${s.review} chờ review · ${waiting} câu hỏi`
+          : `Board: ${s?.error ?? "đang tải…"}`,
+        enabled: false,
+      },
+      ...(questions.length
+        ? [{ type: "separator" as const }, { label: "Câu hỏi đang chờ", enabled: false }, ...questions]
+        : []),
+      { type: "separator" },
+      { label: "Start (tmux + planner)", click: () => hooks.action("start") },
+      { label: "Chạy dispatcher ngay", click: () => hooks.action("dispatch") },
+      { label: "Stop", click: () => hooks.action("stop") },
+      { type: "separator" },
+      { label: "Thoát", role: "quit" },
+    ]),
+  );
+}

@@ -1,0 +1,41 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import type { AgentHQApi } from "../shared/types";
+
+function listen<A extends unknown[]>(
+  channel: string,
+  handler: (...args: A) => void,
+) {
+  const wrapped = (_event: IpcRendererEvent, ...args: unknown[]) =>
+    handler(...(args as A));
+  ipcRenderer.on(channel, wrapped);
+  return () => {
+    ipcRenderer.off(channel, wrapped);
+  };
+}
+
+const api: AgentHQApi = {
+  getState: () => ipcRenderer.invoke("state:get"),
+  chooseHqDir: () => ipcRenderer.invoke("state:chooseHq"),
+  saveConfig: (values) => ipcRenderer.invoke("config:save", values),
+  saveProjects: (projects) => ipcRenderer.invoke("projects:save", projects),
+  pickRepo: () => ipcRenderer.invoke("projects:pickRepo"),
+  status: () => ipcRenderer.invoke("system:status"),
+  run: (action) => ipcRenderer.invoke("system:run", action),
+  workerLogs: () => ipcRenderer.invoke("workers:logs"),
+  readLog: (key) => ipcRenderer.invoke("workers:read", key),
+  boardSummary: () => ipcRenderer.invoke("board:summary"),
+  boardBounds: (bounds) => ipcRenderer.send("board:bounds", bounds),
+  boardReload: () => ipcRenderer.send("board:reload"),
+  boardOpenExternal: () => ipcRenderer.send("board:external"),
+  ptyOpen: (target, cols, rows) =>
+    ipcRenderer.invoke("pty:open", target, cols, rows),
+  ptyWrite: (id, data) => ipcRenderer.send("pty:write", id, data),
+  ptyResize: (id, cols, rows) => ipcRenderer.send("pty:resize", id, cols, rows),
+  ptyKill: (id) => ipcRenderer.send("pty:kill", id),
+  onPtyData: (handler) => listen("pty:data", handler),
+  onPtyExit: (handler) => listen("pty:exit", handler),
+  onSummary: (handler) => listen("board:summary", handler),
+  onNavigate: (handler) => listen("navigate", handler),
+};
+
+contextBridge.exposeInMainWorld("agentHQ", api);

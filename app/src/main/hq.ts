@@ -1,0 +1,318 @@
+import { app } from "electron";
+import { execFile } from "node:child_process";
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { join } from "node:path";
+import {
+  type Action,
+  type ActionResult,
+  type AppState,
+  CONFIG_FIELDS,
+  type Project,
+  type SystemStatus,
+  type WorkerLog,
+} from "../shared/types";
+
+// ---------- App settings (where agent-hq lives) ----------
+const settingsFile = () => join(app.getPath("userData"), "settings.json");
+export function hqDir(): string {
+  try {
+    const saved = JSON.parse(readFileSync(settingsFile(), "utf8"));
+    if (typeof saved.hqDir === "string" && saved.hqDir) return saved.hqDir;
+  } catch {
+    /* first run */
+  }
+  return join(homedir(), "agent-hq");
+}
+export function setHqDir(dir: string) {
+  writeFileSync(settingsFile(), JSON.stringify({ hqDir: dir }, null, 2));
+}
+export const isHq = (dir: string) =>
+  existsSync(join(dir, "bin/ahq")) && existsSync(join(dir, "dispatcher.sh"));
+
+// ---------- Environment for child processes ----------
+/** Apps opened from Finder get a bare PATH; add Homebrew, ~/.local/bin and agent-hq/bin. */
+export function childEnv(): NodeJS.ProcessEnv {
+  const hq = hqDir();
+  let installPath = "";
+  try {
+    installPath =
+      readFileSync(join(hq, "state/env.sh"), "utf8").match(
+        /PATH="([^"$]+)"/,
+      )?.[1] ?? "";
+  } catch {
+    /* install.sh not run yet */
+  }
+  const parts = [
+    join(hq, "bin"),
+    ...installPath.split(":"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    join(homedir(), ".local/bin"),
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+    ...(process.env.PATH || "").split(":"),
+  ].filter(Boolean);
+  return {
+    ...process.env,
+    PATH: [...new Set(parts)].join(":"),
+    LANG: process.env.LANG || "en_US.UTF-8",
+    TERM: "xterm-256color",
+  };
+}
+
+export function run(
+  file: string,
+  args: string[],
+  options: { cwd?: string; timeout?: number } = {},
+): Promise<ActionResult> {
+  return new Promise((resolve) => {
+    execFile(
+      file,
+      args,
+      {
+        cwd: options.cwd ?? hqDir(),
+        env: childEnv(),
+        timeout: options.timeout ?? 15000,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+      (error, stdout, stderr) => {
+        const code =
+          error && typeof (error as any).code === "number"
+            ? (error as any).code
+            : error
+              ? 1
+              : 0;
+        resolve({ code, output: `${stdout}${stderr}`.trimEnd() });
+      },
+    );
+  });
+}
+
+// ---------- config.env ----------
+// config.env is sourced by bash, so values are limited to characters that are
+// inert inside double quotes.
+const SAFE_VALUE = /^[^"$`\\\n\r]*$/;
+const LINE = (key: string) =>
+  new RegExp(`^(${key}=)("[^"]*"|'[^']*'|[^\\s#]*)(.*)$`, "m");
+
+export function readConfig(): Record<string, string> {
+  const file = join(hqDir(), "config.env");
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const values: Record<string, string> = {};
+  for (const { key } of CONFIG_FIELDS) {
+    const match = text.match(LINE(key));
+    values[key] = match ? match[2].replace(/^(['"])(.*)\1$/, "$2") : "";
+  }
+  return values;
+}
+
+export function writeConfig(changes: Record<string, string>) {
+  const hq = hqDir();
+  const file = join(hq, "config.env");
+  let text = existsSync(file)
+    ? readFileSync(file, "utf8")
+    : readFileSync(join(hq, "config.example.env"), "utf8");
+  for (const [key, value] of Object.entries(changes)) {
+    if (!CONFIG_FIELDS.some((field) => field.key === key))
+      throw new Error(`Không sửa được khóa ${key}`);
+    if (!SAFE_VALUE.test(value))
+      throw new Error(`${key}: không dùng các ký tự " $ \` \\ hoặc xuống dòng`);
+    const pattern = LINE(key);
+    const current = text.match(pattern);
+    if (current && current[2].replace(/^(['"])(.*)\1$/, "$2") === value) continue;
+    // Keep bare words bare so the file stays as the person wrote it.
+    const quoted = /^[\w.:/@+-]*$/.test(value) && !/^["']/.test(current?.[2] ?? "") ? value : `"${value}"`;
+    text = current
+      ? text.replace(pattern, (_m, head, _old, rest) => `${head}${quoted}${rest}`)
+      : `${text.replace(/\n?$/, "\n")}${key}=${quoted}\n`;
+  }
+  writeFileSync(file, text, { mode: 0o600 });
+}
+
+// ---------- projects.conf ----------
+export function readProjects(): Project[] {
+  const file = join(hqDir(), "projects.conf");
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter((line) => line.trim() && !line.trimStart().startsWith("#"))
+    .map((line) => {
+      const [name = "", path = "", branch = "", ...test] = line.split("|");
+      return { name, path, branch, test: test.join("|") };
+    });
+}
+
+export async function writeProjects(projects: Project[]) {
+  const seen = new Set<string>();
+  for (const p of projects) {
+    if (!/^[\w.-]{1,40}$/.test(p.name))
+      throw new Error(`Tên dự án "${p.name}" chỉ dùng chữ, số, . _ -`);
+    if (seen.has(p.name)) throw new Error(`Trùng tên dự án ${p.name}`);
+    seen.add(p.name);
+    if (!p.path || /[|\n]/.test(p.path))
+      throw new Error(`${p.name}: đường dẫn repo không hợp lệ`);
+    if (!/^[\w./-]{1,100}$/.test(p.branch))
+      throw new Error(`${p.name}: nhánh chính không hợp lệ`);
+    if (/[|\n]/.test(p.test))
+      throw new Error(`${p.name}: lệnh test không được chứa | hoặc xuống dòng`);
+    const repo = p.path.replace(/^~(?=\/|$)/, homedir());
+    const origin = await run("git", ["-C", repo, "remote", "get-url", "origin"]);
+    if (origin.code !== 0)
+      throw new Error(`${p.name}: ${repo} không phải git repo có remote origin`);
+  }
+  const file = join(hqDir(), "projects.conf");
+  const header = existsSync(file)
+    ? readFileSync(file, "utf8")
+        .split("\n")
+        .filter((line) => line.trimStart().startsWith("#"))
+    : ["# Danh sách dự án. Mỗi dòng: tên|đường dẫn repo|nhánh chính|lệnh test"];
+  const body = projects.map((p) => `${p.name}|${p.path}|${p.branch}|${p.test}`);
+  writeFileSync(file, [...header, ...body].join("\n") + "\n");
+}
+
+export function appState(): AppState {
+  const dir = hqDir();
+  const valid = isHq(dir);
+  const raw = valid ? readConfig() : {};
+  const config: Record<string, string> = {};
+  for (const field of CONFIG_FIELDS)
+    config[field.key] = field.secret
+      ? raw[field.key]
+        ? "•••"
+        : ""
+      : (raw[field.key] ?? "");
+  return {
+    hqDir: dir,
+    hqValid: valid,
+    configExists: existsSync(join(dir, "config.env")),
+    config,
+    projects: valid ? readProjects() : [],
+  };
+}
+
+// ---------- Status ----------
+async function tmuxWindows(session: string) {
+  const result = await run("tmux", ["list-windows", "-t", session, "-F", "#W"]);
+  return result.code === 0 ? result.output.split("\n").filter(Boolean) : null;
+}
+async function launchd(label: string) {
+  const result = await run("launchctl", [
+    "print",
+    `gui/${userInfo().uid}/${label}`,
+  ]);
+  if (result.code !== 0) return { ok: false, detail: "chưa cài" };
+  const exit = result.output.match(/last exit code = (.+)/)?.[1]?.trim();
+  const state = result.output.match(/^\tstate = (.+)$/m)?.[1]?.trim();
+  const runs = result.output.match(/^\truns = (\d+)/m)?.[1];
+  const ok = !exit || exit === "0" || exit.startsWith("(never");
+  return {
+    ok,
+    detail: [
+      state === "running" ? "đang chạy" : "đã nạp, chờ lượt",
+      runs ? `${runs} lần chạy` : "",
+      exit && exit !== "0" && !exit.startsWith("(never") ? `lần cuối thoát ${exit}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  };
+}
+
+export async function systemStatus(): Promise<SystemStatus> {
+  const hq = hqDir();
+  const [planner, workers, dispatcher, start] = await Promise.all([
+    tmuxWindows("planner"),
+    tmuxWindows("workers"),
+    launchd("com.agenthq.dispatcher"),
+    launchd("com.agenthq.start"),
+  ]);
+  const config = readConfig();
+  let board = { ok: false, detail: "chưa đặt AHQ_URL" };
+  if (config.AHQ_URL) {
+    try {
+      const response = await fetch(`${config.AHQ_URL.replace(/\/$/, "")}/healthz`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      board = {
+        ok: response.ok,
+        detail: response.ok ? config.AHQ_URL : `HTTP ${response.status}`,
+      };
+    } catch (error) {
+      board = { ok: false, detail: `không kết nối được (${(error as Error).message})` };
+    }
+  }
+  const logFile = join(hq, "logs/agent-hq.log");
+  const log = existsSync(logFile)
+    ? readFileSync(logFile, "utf8").split("\n").slice(-60).join("\n")
+    : "";
+  const workerWindows = (workers ?? []).filter((w) => /^T-/.test(w));
+  return {
+    services: [
+      { name: "Board", ...board },
+      {
+        name: "Planner (tmux)",
+        ok: !!planner,
+        detail: planner ? planner.join(", ") : "không chạy",
+      },
+      {
+        name: "Workers (tmux)",
+        ok: !!workers,
+        detail: workers ? `${workerWindows.length} worker đang chạy` : "không chạy",
+      },
+      { name: "Dispatcher (launchd)", ...dispatcher },
+      { name: "Tự chạy khi đăng nhập", ...start },
+      {
+        name: "Cấu hình",
+        ok: !!(config.AHQ_URL && config.AHQ_TOKEN && readProjects().length),
+        detail: `${readProjects().length} dự án, token ${config.AHQ_TOKEN ? "đã đặt" : "chưa đặt"}`,
+      },
+    ],
+    plannerWindows: planner ?? [],
+    workerWindows,
+    log,
+  };
+}
+
+const SCRIPTS: Record<Action, { file: string; timeout: number }> = {
+  start: { file: "start.sh", timeout: 30000 },
+  stop: { file: "stop.sh", timeout: 30000 },
+  dispatch: { file: "dispatcher.sh", timeout: 120000 },
+  install: { file: "install.sh", timeout: 300000 },
+};
+export function runAction(action: Action) {
+  const script = SCRIPTS[action];
+  if (!script) throw new Error("Không rõ thao tác");
+  return run("/bin/bash", [join(hqDir(), script.file)], {
+    timeout: script.timeout,
+  });
+}
+
+// ---------- Worker logs ----------
+export function workerLogs(running: string[]): WorkerLog[] {
+  const dir = join(hqDir(), "logs");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((file) => /^T-\d+\.log$/.test(file))
+    .map((file) => ({
+      key: file.replace(/\.log$/, ""),
+      modified: statSync(join(dir, file)).mtimeMs,
+    }))
+    .map((log) => ({ ...log, running: running.includes(log.key) }))
+    .sort((a, b) => b.modified - a.modified)
+    .slice(0, 50);
+}
+export function readLog(key: string) {
+  if (!/^T-\d+$/.test(key)) throw new Error("Mã task không hợp lệ");
+  const file = join(hqDir(), "logs", `${key}.log`);
+  if (!existsSync(file)) return "";
+  const text = readFileSync(file, "utf8");
+  return text.length > 200000 ? text.slice(-200000) : text;
+}

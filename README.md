@@ -65,6 +65,24 @@ Cài tay:
 Trong tmux: **Ctrl+B rồi D** để thoát xem (vẫn chạy). **Ctrl+B rồi số** để chuyển cửa sổ.
 Từ điện thoại: SSH vào Mac (ví dụ qua Tailscale, bằng app Termius) rồi `tmux attach -t planner`.
 
+## App Mac (Agent HQ)
+App Electron trong [app/](app) gom mọi thứ vào một cửa sổ:
+- **Board:** nhúng board web (đăng nhập một lần, app nhớ phiên).
+- **Planner:** terminal vào từng cửa sổ planner.
+- **Workers:** log từng task, terminal vào worker đang chạy.
+- **Hệ thống:** trạng thái tmux/launchd/board, các nút Start, Stop, Chạy dispatcher, Cài lại.
+- **Cài đặt:** sửa `config.env` và `projects.conf`.
+
+Đóng cửa sổ thì app vẫn nằm trên thanh menu (chữ **AHQ**, kèm số câu hỏi đang chờ). App báo bằng thông báo macOS khi có task cần trả lời hoặc bị lỗi.
+
+Terminal trong app gắn vào tmux qua một phiên phụ, nên đóng app không làm dừng agent nào. Agent vẫn do launchd và tmux chạy như trước.
+
+Build và cài:
+```bash
+cd app && npm install && npm run dist   # tạo release/Agent HQ-<phiên bản>-arm64.dmg
+```
+Mở file .dmg rồi kéo **Agent HQ** vào Applications. App ký ad-hoc, nên lần mở đầu tiên cần chuột phải rồi chọn **Open** (hoặc vào System Settings → Privacy & Security → Open Anyway). Chạy thử khi đang phát triển: `npm start`.
+
 ## Vòng đời task
 ```
 Backlog ─(planner viết spec)─▶ Waiting ─(phụ thuộc Done)─▶ Ready ─▶ In progress ─▶ Review ─ahq merge─▶ Done
