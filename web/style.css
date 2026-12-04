@@ -469,3 +469,56 @@ dd {
     grid-template-columns: 1fr;
   }
 }
+
+/* Refresh button: countdown to the next automatic refresh. */
+button.refresh {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 64px;
+  justify-content: center;
+  overflow: hidden;
+}
+button.refresh::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: calc(var(--progress, 0) * 100%);
+  background: var(--accent);
+  opacity: 0.7;
+  transition: width 0.25s linear;
+}
+button.refresh:disabled {
+  opacity: 0.75;
+  cursor: progress;
+}
+.refresh-icon {
+  display: inline-block;
+  font-size: 14px;
+  line-height: 1;
+}
+.refresh-icon.spin {
+  animation: spin 0.8s linear infinite;
+}
+.refresh-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  min-width: 2.2ch;
+  text-align: left;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .refresh-icon.spin {
+    animation: none;
+  }
+  button.refresh::after {
+    transition: none;
+  }
+}

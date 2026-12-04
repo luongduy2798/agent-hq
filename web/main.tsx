@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
@@ -728,6 +734,46 @@ function ImportDialog({
   );
 }
 
+const REFRESH_MS = 15000;
+
+/** Refresh now; shows seconds until the next automatic refresh. */
+function RefreshButton({
+  nextAt,
+  busy,
+  onClick,
+}: {
+  nextAt: number;
+  busy: boolean;
+  onClick: () => void;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, []);
+  const left = Math.max(0, nextAt - now);
+  const seconds = Math.ceil(left / 1000);
+  return (
+    <button
+      className="refresh"
+      onClick={onClick}
+      disabled={busy}
+      title="Tải lại ngay. Board tự tải lại mỗi 15 giây."
+      aria-label={
+        busy ? "Đang tải lại" : `Tải lại ngay, tự tải sau ${seconds} giây`
+      }
+      style={
+        { "--progress": busy ? 1 : left / REFRESH_MS } as React.CSSProperties
+      }
+    >
+      <span className={busy ? "refresh-icon spin" : "refresh-icon"} aria-hidden>
+        ↻
+      </span>
+      <span className="refresh-count">{busy ? "…" : `${seconds}s`}</span>
+    </button>
+  );
+}
+
 function Board({ onLogout }: { onLogout: () => void }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
@@ -752,13 +798,54 @@ function Board({ onLogout }: { onLogout: () => void }) {
       setToast(message(e));
     }
   }, []);
+
+  // Auto refresh: every REFRESH_MS while the page is on screen, at once when
+  // it comes back on screen, and on demand. Each refresh restarts the countdown.
+  const [nextAt, setNextAt] = useState(() => Date.now() + REFRESH_MS);
+  const [refreshing, setRefreshing] = useState(false);
+  const inFlight = useRef(false);
+  const lastAt = useRef(0);
+  const refresh = useCallback(
+    async (manual = false) => {
+      if (inFlight.current) return;
+      // visibilitychange and focus often fire together on return.
+      if (!manual && Date.now() - lastAt.current < 1500) return;
+      inFlight.current = true;
+      setRefreshing(true);
+      try {
+        await load();
+      } finally {
+        inFlight.current = false;
+        lastAt.current = Date.now();
+        setRefreshing(false);
+        setNextAt(Date.now() + REFRESH_MS);
+      }
+    },
+    [load],
+  );
   useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+    void refresh(true);
+  }, [refresh]);
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => {
+        if (document.visibilityState === "visible") void refresh(true);
+      },
+      Math.max(0, nextAt - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [nextAt, refresh]);
+  useEffect(() => {
+    const onReturn = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("focus", onReturn);
+    return () => {
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("focus", onReturn);
+    };
+  }, [refresh]);
   useEffect(() => {
     localStorage.setItem("ahq-project", project);
   }, [project]);
@@ -795,7 +882,7 @@ function Board({ onLogout }: { onLogout: () => void }) {
     } catch (e) {
       setToast(message(e));
     }
-    void load();
+    void refresh(true);
   }
 
   return (
@@ -826,6 +913,11 @@ function Board({ onLogout }: { onLogout: () => void }) {
             />
             Failed/Cancelled
           </label>
+          <RefreshButton
+            nextAt={nextAt}
+            busy={refreshing}
+            onClick={() => void refresh(true)}
+          />
           <button onClick={() => setImporting(true)}>Import Notion</button>
           <button className="primary" onClick={() => setOpen("new")}>
             + Task
@@ -861,7 +953,7 @@ function Board({ onLogout }: { onLogout: () => void }) {
           onClose={() => setOpen(null)}
           onSaved={() => {
             setOpen(null);
-            void load();
+            void refresh(true);
           }}
           notify={setToast}
         />
@@ -874,7 +966,7 @@ function Board({ onLogout }: { onLogout: () => void }) {
           onDone={(text) => {
             setImporting(false);
             setToast(text);
-            void load();
+            void refresh(true);
           }}
         />
       )}
