@@ -43,6 +43,7 @@ const api: AgentHQApi = {
   onPtyExit: (handler) => listen("pty:exit", handler),
   onSummary: (handler) => listen("board:summary", handler),
   onNavigate: (handler) => listen("navigate", handler),
+  onBoardEmbedded: (handler) => listen("board:embedded", handler),
 };
 
 contextBridge.exposeInMainWorld("agentHQ", api);

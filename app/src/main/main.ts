@@ -102,7 +102,14 @@ function createWindow() {
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event) => event.preventDefault());
-  attachBoard(win);
+  attachBoard(win, {
+    dispatch: async () => {
+      const result = await runAction("dispatch");
+      refreshSummary?.();
+      return result;
+    },
+    embedded: (on) => win?.webContents.send("board:embedded", on),
+  });
 }
 
 /** Only the app's own window may call into the main process. */

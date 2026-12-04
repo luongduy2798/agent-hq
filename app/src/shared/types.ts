@@ -198,4 +198,6 @@ export interface AgentHQApi {
   onPtyExit(handler: (id: string, code: number) => void): () => void;
   onSummary(handler: (summary: BoardSummary) => void): () => void;
   onNavigate(handler: (tab: string) => void): () => void;
+  /** Board nhúng báo đã có thanh công cụ riêng cho app (true) hoặc vừa tải lại trang (false). */
+  onBoardEmbedded(handler: (on: boolean) => void): () => void;
 }

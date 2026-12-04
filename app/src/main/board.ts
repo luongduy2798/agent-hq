@@ -1,6 +1,9 @@
 import {
   type BrowserWindow,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
   Menu,
+  ipcMain,
   Notification,
   Tray,
   WebContentsView,
@@ -8,6 +11,7 @@ import {
   nativeImage,
   shell,
 } from "electron";
+import { join } from "node:path";
 import type { Action, BoardSummary, Bounds, TaskBrief } from "../shared/types";
 import { readConfig } from "./hq";
 
@@ -29,21 +33,46 @@ function sameOrigin(url: string) {
   }
 }
 
-export function attachBoard(win: BrowserWindow) {
+interface BoardHooks {
+  /** Chạy dispatcher ngay (nút trên board khi nhúng trong app). */
+  dispatch(): Promise<{ code: number; output: string }>;
+  /** Board đã báo hỗ trợ chạy trong app (true) hoặc vừa tải lại trang (false). */
+  embedded(on: boolean): void;
+}
+
+export function attachBoard(win: BrowserWindow, hooks: BoardHooks) {
   view = new WebContentsView({
     webPreferences: {
       partition: "persist:board",
       sandbox: true,
       contextIsolation: true,
+      preload: join(__dirname, "board-preload.cjs"),
     },
   });
-  view.setBackgroundColor("#111316");
+  // Chỉ nhận lời gọi từ chính view board, khi trang đang ở origin của board
+  const fromBoard = (event: IpcMainEvent | IpcMainInvokeEvent) =>
+    !!view && event.sender === view.webContents && sameOrigin(event.senderFrame?.url ?? "");
+  ipcMain.on("boardview:ready", (event) => {
+    if (fromBoard(event)) hooks.embedded(true);
+  });
+  ipcMain.on("boardview:external", (event) => {
+    if (fromBoard(event)) openBoardExternal();
+  });
+  ipcMain.handle("boardview:dispatch", (event) => {
+    if (!fromBoard(event)) throw new Error("forbidden");
+    return hooks.dispatch();
+  });
+  view.setBackgroundColor("#14110f");
   view.setVisible(false);
   win.contentView.addChildView(view);
   const contents = view.webContents;
   contents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);
     return { action: "deny" };
+  });
+  // Trang mới tải: chờ board báo lại, bản board cũ không báo thì app giữ thanh công cụ của nó
+  contents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument) hooks.embedded(false);
   });
   contents.on("will-navigate", (event, url) => {
     if (!sameOrigin(url)) {

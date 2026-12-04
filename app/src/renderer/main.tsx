@@ -276,7 +276,23 @@ function SummaryBox({ summary, onOpen }: { summary: BoardSummary | null; onOpen:
 }
 
 // ---------- Board ----------
+// Board bản mới tự hiện nút chạy dispatcher, tải lại, mở trình duyệt khi nằm trong app: lúc đó
+// app ẩn thanh công cụ của nó để không trùng. Giữ ngoài component vì tab Board unmount khi đổi tab.
+let boardEmbedded = false;
+const boardEmbeddedListeners = new Set<(on: boolean) => void>();
+api.onBoardEmbedded((on) => {
+  boardEmbedded = on;
+  boardEmbeddedListeners.forEach((f) => f(on));
+});
+
 function BoardTab({ state }: { state: AppState }) {
+  const [embedded, setEmbedded] = useState(boardEmbedded);
+  useEffect(() => {
+    boardEmbeddedListeners.add(setEmbedded);
+    return () => {
+      boardEmbeddedListeners.delete(setEmbedded);
+    };
+  }, []);
   const area = useRef<HTMLDivElement>(null);
   const ready = !!(state.config.AHQ_URL && state.config.AHQ_TOKEN);
   useLayoutEffect(() => {
@@ -299,6 +315,7 @@ function BoardTab({ state }: { state: AppState }) {
 
   return (
     <div className="board">
+      {embedded && state.config.AHQ_URL ? null : (
       <header className="toolbar drag">
         <h1>Board</h1>
         <span className="muted">{state.config.AHQ_URL}</span>
@@ -307,6 +324,7 @@ function BoardTab({ state }: { state: AppState }) {
         <button onClick={() => api.boardReload()}>Tải lại</button>
         <button onClick={() => api.boardOpenExternal()}>Mở trong trình duyệt</button>
       </header>
+      )}
       {state.config.AHQ_URL ? (
         <div className="board-area" ref={area} />
       ) : (
