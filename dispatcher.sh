@@ -15,6 +15,14 @@ export AHQ_ACTOR=dispatcher
 # Ghi lại lượt này: state/dispatch.json cho app, và báo board để dashboard đếm ngược tới lượt sau.
 TRIGGER="${1:-manual}"
 case "$TRIGGER" in schedule|kick|app|manual) ;; *) TRIGGER=manual ;; esac
+# Lượt của launchd chạy trong ngữ cảnh macOS không cho đọc ~/Desktop, ~/Documents (TCC), nên git vào
+# repo ở đó báo "Operation not permitted". Nếu tmux server đang chạy (mở từ app/Terminal, worker cũng
+# chạy ở đó) thì chuyển lượt sang tmux để có cùng quyền. Không có tmux thì chạy tiếp ở đây; các bước
+# dọn tự bỏ qua khi git lỗi. Cách triệt để: để repo ngoài Desktop/Documents/Downloads.
+if [ "$TRIGGER" = schedule ] && [ -z "$AHQ_VIA_TMUX" ] && tmux list-sessions >/dev/null 2>&1; then
+  tmux run-shell -b "AHQ_VIA_TMUX=1 /bin/bash $(printf '%q' "$HQ/dispatcher.sh") schedule >> $(printf '%q' "$HQ/logs/launchd-dispatcher.log") 2>&1" \
+    && exit 0
+fi
 INTERVAL="${DISPATCH_INTERVAL:-120}"
 NOW=$(date +%s)
 PAUSED=false; [ -f "$HQ/state/paused" ] && PAUSED=true

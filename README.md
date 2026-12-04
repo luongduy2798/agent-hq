@@ -42,7 +42,7 @@ Cách nhanh: đặt thư mục ở `~/agent-hq`, mở Terminal, rồi chạy `cd
 Cài tay:
 1. `brew install tmux gh jq`, rồi `gh auth login`. Claude Code phải đã đăng nhập.
 2. `cd ~/agent-hq && ./install.sh`. Lần đầu nó tạo `config.env` và `projects.conf` rồi dừng.
-3. Sửa `projects.conf`, mỗi dòng: `tên|đường dẫn repo|nhánh chính|lệnh test`. Repo nên nằm ngoài Documents/Desktop/Downloads.
+3. Sửa `projects.conf`, mỗi dòng: `tên|đường dẫn repo|nhánh chính|lệnh test`. Repo nên nằm ngoài Documents/Desktop/Downloads. macOS không cho tiến trình launchd đọc các thư mục đó. Khi tmux đang chạy (mở từ app hoặc Terminal), lượt định kỳ của dispatcher tự chuyển sang tmux để có quyền. Nếu git vẫn không đọc được repo thì lệnh dọn bỏ qua dự án đó, không xóa gì.
 4. **Board:** dựng [agent-hq-board](https://github.com/luongduy2798/agent-hq-board) theo README của repo đó (`make setup && make up` trên Ubuntu, hoặc `npm run dev` ở local). Điền `AHQ_URL` và `AHQ_TOKEN` (giá trị `API_TOKEN` trong `.env` của board) vào `config.env`.
 5. **Telegram:**
    1. Nhắn @BotFather, `/newbot`, rồi điền token vào `TELEGRAM_BOT_TOKEN`.
@@ -100,7 +100,8 @@ Backlog ─(planner viết spec)─▶ Waiting ─(phụ thuộc Done)─▶ Rea
 - Không có PR cho từng task. Cả epic xong thì bạn được báo, kiểm tra trong `worktrees/epic-<tên>` hoặc tab Epic của app, rồi tạo một PR bằng `ahq pr <tên>`.
 - **Dọn dẹp** (tự động, chỉ dọn thứ tạo lại được):
   - Task Done/Cancelled: dispatcher xóa worktree `worktrees/T-<số>` và nhánh `task/*` đã ghép vào epic. Lỗi thì lượt sau dọn lại.
-  - Epic đã merge hết vào nhánh chính (PR đã merge, hoặc merge tay) và không còn task mở: cứ 30 phút dispatcher chạy `ahq cleanup --all` (hoặc bấm **Dọn epic** trong tab Epic). Lệnh này xóa worktree `worktrees/epic-<tên>`, nhánh `epic/<tên>` và nhánh task trên máy lẫn origin, log thô `logs/T-<số>.jsonl`, rồi ghi một dòng tổng kết vào mục "Epic đã xong" của `plans/<dự án>.md`. Xem trước bằng `ahq cleanup <tên> --dry-run`. Kết quả ghi ở `logs/cleanup.log`.
+  - Chạy thử ở repo chính: nút **Thử ở repo chính** trong tab Epic (hoặc `ahq try <tên>`) đưa thư mục repo của dự án sang code mới nhất của epic (detached HEAD), nên chạy được như mọi khi với .env, node_modules, IDE, extension đã load. Repo phải không có thay đổi chưa commit. **Cập nhật bản thử** lấy thêm task mới ghép vào; **Về main** (`ahq try --back`) trả repo về nhánh cũ. Epic đang được thử thì không bị dọn.
+  - Epic đã merge hết vào nhánh chính (PR đã merge, hoặc merge tay) và không còn task mở: được dọn ngay khi hệ thống thấy PR epic vừa chuyển sang đã merge (lúc app mở tab Epic hoặc planner xem epic, PR được kiểm tra lại mỗi phút), và cứ 30 phút dispatcher chạy `ahq cleanup --all` để dọn nốt (hoặc bấm **Dọn epic** trong tab Epic). Lệnh này xóa worktree `worktrees/epic-<tên>`, nhánh `epic/<tên>` và nhánh task trên máy lẫn origin, log thô `logs/T-<số>.jsonl`, rồi ghi một dòng tổng kết vào mục "Epic đã xong" của `plans/<dự án>.md`. Xem trước bằng `ahq cleanup <tên> --dry-run`. Kết quả ghi ở `logs/cleanup.log`.
   - Log `logs/T-*` không đổi quá `LOG_KEEP_DAYS` ngày (mặc định 30) bị xóa; `logs/agent-hq.log` giữ 5000 dòng cuối.
   - Giữ lại để vẫn còn ngữ cảnh: task trên board (spec, câu hỏi, trả lời, lịch sử), commit squash trong nhánh chính ("T-n: tên" kèm tóm tắt), PR trên GitHub, file kế hoạch, `logs/T-<số>.log`, transcript của worker (`~/.claude/projects`). `ahq reject` một task đã dọn sẽ tạo lại worktree cùng đường dẫn nên worker vẫn resume được.
 - **Resume** chạy lại worker bằng `--resume <session>`, nên worker nhớ những gì đã làm. Planner có thể nâng model khi trả lời.

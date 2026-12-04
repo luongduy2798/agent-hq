@@ -32,6 +32,9 @@ ahq pr EPIC|ID [--project P]            Push epic (hoặc nhánh task không có
 ahq cleanup [EPIC] [--project P | --all] [--dry-run]
                                        Dọn epic đã merge hết vào nhánh chính: worktree, nhánh trên máy và origin,
                                        log thô (.jsonl); ghi tổng kết vào file kế hoạch. Task trên board giữ nguyên
+ahq try EPIC [--project P]              Đưa thư mục repo chính sang code mới nhất của epic để chạy thử (detached HEAD;
+                                       giữ file không track như .env, node_modules). Chạy lại để cập nhật bản thử.
+ahq try --back [--project P]           Đưa repo chính về nhánh trước khi thử
 ahq dispatch                            Chạy dispatcher ngay (giao task Ready/Resume, không chờ lượt 2 phút)
 ahq notify "tin nhắn"                   Gửi Telegram
 ahq open                                In địa chỉ web của board
@@ -50,6 +53,46 @@ require_project() { # require_project [TÊN]
   local p="${1:-$(current_project)}"
   [ -n "$p" ] || die "Có nhiều dự án: cần --project hoặc đặt AHQ_PROJECT ($(project_names | tr '\n' ' '))"
   load_project "$p"
+}
+
+# Thử epic ở repo chính: state/try-<dự án> ghi "prev=<nhánh trước khi thử>" và "epic=<tên>"
+try_file() { printf '%s/state/try-%s' "$HQ" "$PROJECT"; }
+try_get() { sed -n "s/^$1=//p" "$(try_file)" 2>/dev/null | head -n1; }
+# repo_clean: repo chính không có file đã track mà chưa commit (file không track như .env được giữ nguyên)
+repo_clean() {
+  local dirty
+  dirty=$(git -C "$REPO_DIR" status --porcelain --untracked-files=no) || { echo "Không đọc được repo $REPO_DIR" >&2; return 1; }
+  [ -z "$dirty" ] && return 0
+  echo "Repo $REPO_DIR có thay đổi chưa commit, commit hoặc stash trước:" >&2
+  printf '%s\n' "$dirty" | head -n 20 >&2
+  return 1
+}
+
+# refresh_prs: cập nhật nhánh chính từ origin (để PR vừa merge hiện "đã merge" ngay) và danh sách PR của dự án
+# đang nạp vào state/prs-<dự án>.json. Một lần làm mới mỗi dự án tại một thời điểm.
+refresh_prs() {
+  local lock="$HQ/state/prs-$PROJECT.lock" cache="$HQ/state/prs-$PROJECT.json" prs old merged h n
+  find "$HQ/state" -maxdepth 1 -name "prs-$PROJECT.lock" -mmin +2 -exec rmdir {} \; 2>/dev/null
+  mkdir "$lock" 2>/dev/null || return 0
+  old=$(cat "$cache" 2>/dev/null)
+  git -C "$REPO_DIR" fetch -q origin "$BASE_BRANCH" 2>/dev/null
+  prs=$(cd "$REPO_DIR" 2>/dev/null && gh pr list --state all --limit 100 --json number,state,url,headRefName 2>/dev/null) \
+    && printf '%s' "$prs" | jq -e 'type == "array"' >/dev/null 2>&1 \
+    && printf '%s' "$prs" > "$cache.tmp" && mv "$cache.tmp" "$cache" || prs=""
+  rmdir "$lock" 2>/dev/null
+  # PR epic vừa chuyển từ đang mở sang đã merge (so với lần trước): dọn epic đó ngay ở nền, không chờ lượt
+  # 30 phút. ahq cleanup vẫn tự kiểm tra (còn task mở, PR mở, nội dung chưa vào nhánh chính, đang thử...).
+  [ -n "$prs" ] && printf '%s' "$old" | jq -e 'type == "array"' >/dev/null 2>&1 || return 0
+  merged=$(jq -rn --argjson o "$old" --argjson n "$prs" '
+    [$n[] | select(.state == "MERGED" and (.headRefName | startswith("epic/"))) | .number] as $m
+    | [$o[] | select(.state == "OPEN") | select(.number as $x | $m | index($x)) | .headRefName] | unique | .[]')
+  for h in $merged; do
+    n="${h#epic/}"
+    case "$n" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    ( nohup /bin/bash -c '"$1" cleanup "$2" --project "$3" 2>&1 | sed "s/^/[$(date "+%F %T")] (PR vừa merge) /" >> "$4"' \
+        cleanup "$HQ/bin/ahq" "$n" "$PROJECT" "$HQ/logs/cleanup.log" >/dev/null 2>&1 & ) >/dev/null 2>&1
+  done
+  return 0
 }
 
 print_rows() { # stdin: JSON array các task
@@ -88,15 +131,34 @@ props_json() { printf '%s\n' "$PROPS" | sed '/^$/d' | jq -sc 'add // {}'; }
 
 # cleanup_epic TÊN TASKS_JSON [dry]: dọn epic khi mọi task đã xong và mọi thay đổi đã vào nhánh chính.
 # Giữ: task trên board, commit trong nhánh chính, PR trên GitHub, log .log/.err, transcript của worker.
+# Một epic chỉ được dọn ở một nơi tại một thời điểm (lượt 30 phút, lượt "PR vừa merge", nút trong app).
+# Lượt đến sau bỏ qua; lần kiểm tra sau sẽ thấy epic đã dọn xong.
 cleanup_epic() {
-  local name="$1" tasks="$2" dry="$3" head="epic/$1" wt tip ref open prs openpr merged files remote dels urls list plan left t b
+  local lock="$HQ/state/cleanup-$PROJECT-$1.lock" rc
+  find "$HQ/state" -maxdepth 1 -name "cleanup-$PROJECT-$1.lock" -mmin +10 -exec rmdir {} \; 2>/dev/null
+  mkdir "$lock" 2>/dev/null || { echo "epic/$1: bỏ qua, đang được dọn ở lượt khác"; return 0; }
+  cleanup_epic_run "$@"; rc=$?
+  rmdir "$lock" 2>/dev/null
+  return $rc
+}
+
+cleanup_epic_run() {
+  local name="$1" tasks="$2" dry="$3" head="epic/$1" wt tip ref open prs openpr merged files remote dels urls list plan left t b wl
   wt=$(epic_wt "$name")
   open=$(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "Cancelled") | .key] | join(", ")')
   [ -z "$open" ] || { echo "$head: bỏ qua, còn task chưa xong ($open)"; return 0; }
+  if [ "$(try_get epic)" = "$name" ]; then
+    echo "$head: bỏ qua, đang thử ở repo chính ($REPO_DIR). Chạy ahq try --back --project $PROJECT trước"; return 0
+  fi
+  # git không đọc được repo (vd macOS chặn quyền ~/Desktop) thì mọi kiểm tra bên dưới đều sai: dừng hẳn
+  git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1 || { echo "$head: lỗi, không đọc được repo $REPO_DIR"; return 1; }
   if git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$head"; then ref="$head"
   elif git -C "$REPO_DIR" show-ref --verify -q "refs/remotes/origin/$head"; then ref="origin/$head"
   else ref=""; fi
-  tip=""; [ -n "$ref" ] && tip=$(git -C "$REPO_DIR" rev-parse "$ref")
+  tip=""
+  if [ -n "$ref" ]; then
+    tip=$(git -C "$REPO_DIR" rev-parse "$ref") || { echo "$head: lỗi, không đọc được $ref"; return 1; }
+  fi
 
   merged=false
   if [ -n "$tip" ]; then
@@ -107,7 +169,8 @@ cleanup_epic() {
     [ -n "$(printf '%s' "${prs:-[]}" | jq -r --arg t "$tip" '.[] | select(.state == "MERGED" and .headRefOid == $t) | .url')" ] && merged=true
     if ! $merged; then
       # Không có PR khớp (merge tay, AUTO_PR=0...): so nội dung các file epic đã sửa với nhánh chính
-      files=$(git -C "$REPO_DIR" diff --name-only "origin/$BASE_BRANCH...$tip")
+      files=$(git -C "$REPO_DIR" diff --name-only "origin/$BASE_BRANCH...$tip") \
+        || { echo "$head: lỗi, không so được với origin/$BASE_BRANCH"; return 1; }
       if [ -z "$files" ] || git -C "$REPO_DIR" diff --name-only -z "origin/$BASE_BRANCH...$tip" \
            | xargs -0 git -C "$REPO_DIR" diff --quiet "origin/$BASE_BRANCH" "$tip" -- ; then
         merged=true
@@ -147,7 +210,10 @@ cleanup_epic() {
   repo_lock || return 1
   if [ -d "$wt" ]; then
     git -C "$REPO_DIR" worktree remove --force --force "$wt" 2>/dev/null
-    [ -d "$wt" ] && ! git -C "$REPO_DIR" worktree list --porcelain | grep -qxF "worktree $wt" && rm -rf "$wt"
+    # Chỉ xóa thẳng khi git xác nhận thư mục không còn là worktree đăng ký
+    if [ -d "$wt" ] && wl=$(git -C "$REPO_DIR" worktree list --porcelain); then
+      printf '%s\n' "$wl" | grep -qxF "worktree $wt" || rm -rf "$wt"
+    fi
   fi
   for t in $(printf '%s' "$tasks" | jq -r '.[] | .key'); do
     [ -d "$HQ/worktrees/$t" ] && git -C "$REPO_DIR" worktree remove --force --force "$HQ/worktrees/$t" 2>/dev/null
@@ -297,14 +363,29 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$proj, hoặc: ahq answer $
     for p in $projs; do
       load_project "$p"
       tasks=$(api GET "tasks?project=$(uri "$p")") || exit 1
-      printf '%s' "$tasks" | jq -c --arg p "$p" '
-        [.[] | select(.epic != "")] | group_by(.epic)[] | {
-          project: $p, epic: .[0].epic,
+      # PR của nhánh epic (không phải PR của từng task theo luồng cũ), lưu tạm ở state/prs-<dự án>.json.
+      # Bản lưu cũ hơn 60 giây thì làm mới ở nền (mất vài giây vì gọi GitHub) và trả ngay bản đang có,
+      # để app không phải chờ. Chưa có bản nào thì làm mới luôn.
+      prc="$HQ/state/prs-$p.json"
+      if [ ! -f "$prc" ]; then
+        refresh_prs
+      elif [ -z "$(find "$prc" -mmin -1 2>/dev/null)" ]; then
+        ( nohup /bin/bash "$HQ/bin/ahq" _refresh-prs "$p" >/dev/null 2>&1 & ) >/dev/null 2>&1
+      fi
+      prs=$(cat "$prc" 2>/dev/null); [ -n "$prs" ] || prs='[]'
+      printf '%s' "$tasks" | jq -c --arg p "$p" --argjson prs "$prs" '
+        [.[] | select(.epic != "")] | group_by(.epic)[] | .[0].epic as $ep
+        | ([$prs[] | select(.headRefName == $ep)]
+           | (map(select(.state == "OPEN")) | last) // (map(select(.state == "MERGED")) | sort_by(.number) | last)
+             // (sort_by(.number) | last)
+           | if . then {number, url, state} else null end) as $epr | {
+          project: $p, epic: $ep,
           tasks: [.[] | {key, name, status, model, effort}],
           total: length,
           done: ([.[] | select(.status == "Done")] | length),
           open: ([.[] | select(.status != "Done" and .status != "Cancelled")] | length),
-          pr: ([.[] | .pr | select(. != null and startswith("http"))] | last // "")
+          epic_pr: $epr,
+          pr: ($epr.url // "")
         }' | while IFS= read -r e; do
         name=$(printf '%s' "$e" | jq -r '.epic | sub("^epic/"; "")')
         wt=$(epic_wt "$name")
@@ -315,11 +396,18 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$proj, hoặc: ahq answer $
         elif git -C "$REPO_DIR" show-ref --verify -q "refs/remotes/origin/epic/$name"; then
           ref="origin/epic/$name"   # epic tạo theo luồng cũ, chỉ có trên origin
         fi
-        # Số file khác nhánh chính (diff ba chấm: chỉ phần chưa merge, kể cả khi PR trước merge kiểu squash)
-        [ -n "$ref" ] && ahead=$(git -C "$REPO_DIR" diff --name-only "$cmp...$ref" 2>/dev/null | grep -c . )
-        printf '%s' "$e" | jq -c --arg wt "$wt" --argjson ex "$([ -d "$wt" ] && echo true || echo false)" \
+        # Số file epic đã sửa mà nội dung còn khác nhánh chính. Diff ba chấm lấy các file epic đã sửa; so lại
+        # từng file với nhánh chính để PR merge kiểu squash (commit khác, nội dung giống) được tính là đã vào.
+        if [ -n "$ref" ]; then
+          changed=$(git -C "$REPO_DIR" diff --name-only "$cmp...$ref" 2>/dev/null)
+          ahead=0
+          [ -n "$changed" ] && ahead=$(printf '%s\n' "$changed" | tr '\n' '\0' \
+            | xargs -0 git -C "$REPO_DIR" diff --name-only "$cmp" "$ref" -- 2>/dev/null | grep -c .)
+        fi
+        trying=false; [ "$(try_get epic)" = "$name" ] && trying=true
+        printf '%s' "$e" | jq -c --arg wt "$wt" --argjson ex "$([ -d "$wt" ] && echo true || echo false)" --argjson trying "$trying" \
           --argjson lb "$local_branch" --argjson ahead "${ahead:-0}" --arg base "$BASE_BRANCH" --arg cmp "$cmp" --arg ref "$ref" \
-          '. + {worktree: (if $ex then $wt else "" end), local: $lb, files: $ahead, base: $base, compare: $cmp,
+          '. + {worktree: (if $ex then $wt else "" end), local: $lb, files: $ahead, base: $base, compare: $cmp, trying: $trying,
                 cleaned: ($ref == "" and ($ex | not) and .open == 0)}'
       done
     done | jq -s . ;;
@@ -363,7 +451,9 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$proj, hoặc: ahq answer $
           die "Ghép $BASE_BRANCH vào $head bị conflict. Sửa tay trong $wt rồi chạy lại: ahq pr $name"
         fi
       fi
-      if [ -z "$(git -C "$REPO_DIR" rev-list "origin/$BASE_BRANCH..$head")" ]; then
+      # So nội dung, không so commit: PR trước merge kiểu squash thì epic vẫn còn commit (và commit ghép
+      # vừa tạo) dù mọi thay đổi đã nằm trong nhánh chính
+      if git -C "$REPO_DIR" diff --quiet "origin/$BASE_BRANCH" "$head"; then
         echo "$head không còn thay đổi nào chưa vào $BASE_BRANCH: không cần PR mới"; exit 0
       fi
     fi
@@ -403,9 +493,18 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
     [ -n "$projs" ] || { require_project ""; projs="$PROJECT"; }
     for p in $projs; do
       load_project "$p"
+      if ! git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+        echo "Lỗi: không đọc được repo $p ($REPO_DIR), có thể macOS chặn quyền thư mục. Bỏ qua dự án."
+        continue
+      fi
       repo_lock || continue
-      git -C "$REPO_DIR" fetch -q --prune origin 2>/dev/null || echo "Cảnh báo: git fetch $p thất bại"
+      fetched=true; git -C "$REPO_DIR" fetch -q --prune origin 2>/dev/null || fetched=false
       repo_unlock
+      if ! $fetched; then
+        # Không fetch được thì không biết chắc PR/nhánh trên origin: chỉ xem trước, không dọn
+        echo "Cảnh báo: git fetch $p thất bại${dry:+, kết quả có thể cũ}"
+        [ -n "$dry" ] || { echo "Bỏ qua dọn $p cho tới khi fetch được."; continue; }
+      fi
       all=$(api GET "tasks?project=$(uri "$p")") || continue
       epics=$(printf '%s' "$all" | jq -r '[.[] | .epic | select(. != null and startswith("epic/"))] | unique | .[]')
       [ -n "$target" ] && epics=$(printf '%s
@@ -417,6 +516,52 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
         cleanup_epic "$name" "$(printf '%s' "$all" | jq -c --arg e "$e" '[.[] | select(.epic == $e)]')" "$dry"
       done
     done ;;
+
+  try)
+    back=""; name=""; proj=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --back) back=1; shift ;;
+        --project) proj="$2"; shift 2 ;;
+        -*) die "Tham số không rõ: $1" ;;
+        *) name="${1#epic/}"; shift ;;
+      esac
+    done
+    require_project "$proj"
+    git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1 || die "Không đọc được repo $REPO_DIR"
+    tf=$(try_file)
+    if [ -n "$back" ]; then
+      prev=$(try_get prev)
+      [ -n "$prev" ] || die "Repo $REPO_DIR không ở chế độ thử epic"
+      repo_clean || exit 1
+      repo_lock || exit 1
+      err=$(git -C "$REPO_DIR" checkout -q "$prev" 2>&1) || { repo_unlock; die "Không chuyển về $prev: $err"; }
+      repo_unlock
+      rm -f "$tf"
+      log "[$PROJECT] repo chính về $prev (thôi thử epic)"
+      echo "Repo $REPO_DIR đã về $prev."
+      exit 0
+    fi
+    [ -n "$name" ] || die "Dùng: ahq try EPIC [--project P] | ahq try --back [--project P]"
+    case "$name" in *[!A-Za-z0-9._-]*) die "Tên epic không hợp lệ: $name" ;; esac
+    repo_clean || exit 1
+    ensure_epic "$name" || exit 1
+    prev=$(try_get prev)
+    if [ -z "$prev" ]; then
+      prev=$(git -C "$REPO_DIR" symbolic-ref -q --short HEAD) || prev=$(git -C "$REPO_DIR" rev-parse HEAD)
+    fi
+    repo_lock || exit 1
+    err=$(git -C "$REPO_DIR" checkout -q --detach "epic/$name" 2>&1) || { repo_unlock; die "Không checkout được epic/$name: $err"; }
+    repo_unlock
+    printf 'prev=%s\nepic=%s\n' "$prev" "$name" > "$tf"
+    log "[$PROJECT] repo chính đang thử epic/$name"
+    echo "Repo $REPO_DIR đang ở code của epic/$name ($(git -C "$REPO_DIR" log -1 --format='%h %s'))."
+    echo "Chạy hoặc load lại app/extension để thấy code mới. Có task mới ghép vào epic thì chạy lại lệnh này để cập nhật."
+    echo "Xong thì về $prev: ahq try --back --project $PROJECT"
+    ;;
+
+  _refresh-prs) # nội bộ: ahq epics gọi ở nền
+    load_project "$1"; refresh_prs ;;
 
   dispatch)
     [ -f "$HQ/state/paused" ] && die "Hệ thống đang tạm dừng (stop.sh). Chạy start.sh hoặc bấm Start trong app."

@@ -174,7 +174,7 @@ function DispatcherControl({ onRan }: { onRan?: () => void }) {
     : `Dispatcher nhận task Ready/Resume theo lịch mỗi ${info?.interval ?? 120} giây. ${last}`;
   return (
     <div className="dispatcher-control" title={title}>
-      <span className="muted">Lượt dispatcher tới</span>
+      <span className="muted">Dispatcher</span>
       <span className={`dispatcher-count ${tone}`}>{text}</span>
       <button disabled={busy || !!info?.running || !!info?.paused} onClick={runNow}>
         Chạy dispatcher ngay
@@ -293,11 +293,33 @@ function DiffView({ text }: { text: string }) {
   );
 }
 
+const PR_STATE: Record<string, string> = { OPEN: "đang mở", MERGED: "đã merge", CLOSED: "đã đóng" };
+
+/** Nhãn trạng thái epic: còn task, chờ merge PR, dev xong (chưa có PR), hay đã merge vào nhánh chính. */
+function epicStatus(e: EpicInfo): { label: string; cls: string } {
+  if (e.open > 0) return { label: "đang làm", cls: "run" };
+  if (e.files > 0)
+    return e.epic_pr?.state === "OPEN"
+      ? { label: `chờ merge PR #${e.epic_pr.number}`, cls: "warn" }
+      : { label: "dev xong", cls: "ok" };
+  return { label: "đã merge", cls: "merged" };
+}
+
+// Giữ kết quả lần trước khi rời tab, để quay lại tab Epic hiện ngay rồi mới làm mới ở nền
+let epicsCache: EpicInfo[] | null = null;
+const diffCache = new Map<string, EpicDiff>();
+
 function EpicsTab({ state }: { state: AppState }) {
-  const [epics, setEpics] = useState<EpicInfo[] | null>(null);
+  const [epics, setEpicsState] = useState<EpicInfo[] | null>(epicsCache);
+  const setEpics = (list: EpicInfo[]) => {
+    epicsCache = list;
+    setEpicsState(list);
+  };
   const [filter, setFilter] = useState(() => localStorage.getItem("ahq-epic-project") || "");
   const [error, setError] = useState("");
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(() =>
+    epicsCache?.[0] ? `${epicsCache[0].project}/${epicsCache[0].epic}` : "",
+  );
   const [diff, setDiff] = useState<EpicDiff | null>(null);
   const [diffError, setDiffError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -321,11 +343,16 @@ function EpicsTab({ state }: { state: AppState }) {
       setSelected(shownEpics[0] ? `${shownEpics[0].project}/${shownEpics[0].epic}` : "");
   }, [filter, epics]);
   const current = shownEpics?.find((e) => `${e.project}/${e.epic}` === selected);
+  // Epic theo luồng cũ: chỉ có nhánh trên origin, chưa có nhánh và worktree trên máy
+  const originOnly = !!current && !current.local && !current.worktree && !current.cleaned;
+  const noFolder = current && !current.worktree ? (originOnly ? "Chưa có thư mục trên máy: bấm Lấy về máy" : "Chưa có thư mục kiểm tra") : undefined;
   const loadDiff = useCallback(() => {
     if (!current || current.cleaned) return;
+    const key = `${current.project}/${current.epic}`;
     api
       .epicDiff(current.project, current.epic)
       .then((d) => {
+        diffCache.set(key, d);
         setDiff(d);
         setDiffError("");
       })
@@ -335,7 +362,8 @@ function EpicsTab({ state }: { state: AppState }) {
       });
   }, [current?.project, current?.epic, current?.cleaned]);
   useEffect(() => {
-    setDiff(null);
+    // Hiện diff đã tải lần trước (nếu có) trong lúc tải lại
+    setDiff(diffCache.get(selected) ?? null);
     setOutput("");
     loadDiff();
   }, [selected]);
@@ -373,24 +401,45 @@ function EpicsTab({ state }: { state: AppState }) {
     }
   };
 
-  const act = async (action: "pr" | "open" | "terminal") => {
+  const repoPath = current ? state.projects.find((p) => p.name === current.project)?.path ?? "repo chính" : "";
+  // Dự án đang thử epic nào ở repo chính (để cảnh báo khi chuyển sang epic khác)
+  const tryingOther = current ? epics?.find((e) => e.project === current.project && e.trying && e.epic !== current.epic) : undefined;
+
+  const act = async (action: "pr" | "open" | "terminal" | "prepare" | "try" | "tryBack") => {
     if (!current) return;
+    if (
+      action === "try" &&
+      !current.trying &&
+      !confirm(
+        `Thư mục ${repoPath} sẽ chuyển sang code mới nhất của ${current.epic} (detached HEAD) để bạn chạy thử như mọi khi.` +
+          (tryingOther ? ` Repo đang thử ${tryingOther.epic}, sẽ chuyển sang epic này.` : "") +
+          `\n\nFile không nằm trong git (.env, node_modules…) giữ nguyên. Repo phải không có thay đổi chưa commit. Xong bấm Về ${current.base}.`,
+      )
+    )
+      return;
     if (
       action === "pr" &&
       !confirm(
-        current.pr
-          ? `Đẩy thay đổi mới nhất của ${current.epic} lên PR?`
+        current.epic_pr?.state === "OPEN"
+          ? `Đẩy thay đổi mới nhất của ${current.epic} lên PR #${current.epic_pr.number}?`
           : `Push ${current.epic} và tạo PR vào ${current.base}? PR không tự merge.`,
       )
     )
       return;
     setBusy(true);
-    setOutput(action === "pr" ? "Đang push và tạo PR…" : "");
+    const waiting: Record<string, string> = {
+      pr: "Đang push và tạo PR…",
+      prepare: "Đang lấy nhánh về máy…",
+      try: "Đang chuyển repo chính sang code của epic…",
+      tryBack: `Đang đưa repo chính về ${current.base}…`,
+    };
+    setOutput(waiting[action] ?? "");
     try {
       const result = await api.epicAction(current.project, current.epic, action);
-      if (action === "pr") setOutput(`${result.output}\n[exit ${result.code}]`);
+      const report = action === "pr" || action === "prepare" || action === "try" || action === "tryBack";
+      if (report) setOutput(`${result.output}\n[exit ${result.code}]`);
       else if (result.code !== 0) setOutput(result.output);
-      if (action === "pr") {
+      if (report) {
         const list = await api.epics();
         setEpics(list);
         loadDiff();
@@ -433,18 +482,21 @@ function EpicsTab({ state }: { state: AppState }) {
             </div>
             {items.map((e) => {
           const id = `${e.project}/${e.epic}`;
-          const state = e.open > 0 ? "đang làm" : e.files > 0 ? "dev xong" : e.cleaned ? "đã dọn" : "đã merge hết";
+          const status = epicStatus(e);
           return (
             <button key={id} className={id === selected ? "row epic active" : "row epic"} onClick={() => setSelected(id)}>
               <div className="epic-line">
                 <b>{e.epic.replace(/^epic\//, "")}</b>
-                <span className={`pill ${e.open > 0 ? "run" : e.files > 0 ? "ok" : "muted"}`}>{state}</span>
+                <span className={`pill ${status.cls}`}>{status.label}</span>
               </div>
               <div className="progress">
                 <span style={{ width: `${e.total ? (e.done / e.total) * 100 : 0}%` }} />
               </div>
               <div className="muted small">
-                {e.done}/{e.total} task{e.pr ? " · có PR" : ""}
+                {e.done}/{e.total} task
+                {e.epic_pr ? ` · PR #${e.epic_pr.number} ${PR_STATE[e.epic_pr.state] ?? ""}` : ""}
+                {e.cleaned ? " · đã dọn" : ""}
+                {e.trying && <span className="trying-tag"> · đang thử ở repo chính</span>}
               </div>
             </button>
           );
@@ -462,10 +514,32 @@ function EpicsTab({ state }: { state: AppState }) {
                 {current.files} file khác {current.compare}
               </span>
               <div className="grow" />
-              <button disabled={busy || !current.worktree} onClick={() => act("open")}>
+              {originOnly && current.files > 0 && (
+                <button disabled={busy} onClick={() => act("prepare")} title="Tạo nhánh epic trên máy từ origin và thư mục kiểm tra">
+                  Lấy về máy
+                </button>
+              )}
+              {current.trying ? (
+                <>
+                  <button disabled={busy} onClick={() => act("try")} title="Lấy thêm các task mới ghép vào epic sang repo chính">
+                    Cập nhật bản thử
+                  </button>
+                  <button disabled={busy} onClick={() => act("tryBack")} title={`Đưa ${repoPath} về nhánh trước khi thử`}>
+                    Về {current.base}
+                  </button>
+                </>
+              ) : (
+                !current.cleaned &&
+                current.files > 0 && (
+                  <button disabled={busy} onClick={() => act("try")} title={`Chuyển ${repoPath} sang code của epic để chạy thử`}>
+                    Thử ở repo chính
+                  </button>
+                )
+              )}
+              <button disabled={busy || !current.worktree} title={noFolder} onClick={() => act("open")}>
                 Mở thư mục
               </button>
-              <button disabled={busy || !current.worktree} onClick={() => act("terminal")}>
+              <button disabled={busy || !current.worktree} title={noFolder} onClick={() => act("terminal")}>
                 Mở Terminal
               </button>
               {current.open === 0 && current.files === 0 && !current.cleaned ? (
@@ -475,21 +549,46 @@ function EpicsTab({ state }: { state: AppState }) {
               ) : (
                 <button
                   className="primary"
-                  disabled={busy || current.cleaned || !current.local || (current.files === 0 && !current.pr)}
+                  disabled={busy || current.cleaned || !current.local || current.files === 0}
+                  title={
+                    !current.local && !current.cleaned
+                      ? "Epic chưa có trên máy: bấm Lấy về máy trước"
+                      : current.files === 0
+                        ? `Không còn thay đổi nào chưa vào ${current.base}`
+                        : undefined
+                  }
                   onClick={() => act("pr")}
                 >
-                  {current.pr ? "Đẩy cập nhật PR" : "Tạo PR"}
+                  {current.epic_pr?.state === "OPEN" ? "Đẩy cập nhật PR" : "Tạo PR"}
                 </button>
               )}
             </header>
             <div className="epic-body">
               <div className="epic-meta">
-                {current.pr && (
+                {current.epic_pr && (
                   <p>
-                    PR:{" "}
-                    <a href={current.pr} target="_blank" rel="noreferrer">
-                      {current.pr}
+                    PR #{current.epic_pr.number} · {PR_STATE[current.epic_pr.state] ?? current.epic_pr.state}:{" "}
+                    <a href={current.epic_pr.url} target="_blank" rel="noreferrer">
+                      {current.epic_pr.url}
                     </a>
+                  </p>
+                )}
+                {current.trying && (
+                  <p className="trying-note">
+                    Repo <code>{repoPath}</code> đang ở code của epic này: chạy hoặc load lại app/extension ở đó để thử. Có task mới
+                    ghép vào thì bấm Cập nhật bản thử; xong bấm Về {current.base}.
+                  </p>
+                )}
+                {current.files === 0 && current.open === 0 && current.epic_pr?.state === "OPEN" && (
+                  <p className="muted">
+                    PR #{current.epic_pr.number} còn mở nhưng không có thay đổi nào chưa vào {current.base}. Đóng PR đó trên GitHub rồi
+                    bấm Dọn epic.
+                  </p>
+                )}
+                {originOnly && (
+                  <p className="muted">
+                    Epic này chỉ có trên GitHub (làm theo luồng cũ), chưa có nhánh và thư mục trên máy.
+                    {current.files > 0 ? " Bấm Lấy về máy để xem code, mở Terminal hoặc đẩy cập nhật PR." : ""}
                   </p>
                 )}
                 {current.worktree && (
@@ -510,8 +609,12 @@ function EpicsTab({ state }: { state: AppState }) {
               </div>
               {current.cleaned ? (
                 <div className="empty">
-                  Epic đã merge vào {current.base} và đã được dọn. Code nằm trong {current.base}, tổng kết ở file kế hoạch.
+                  Đã merge vào {current.base}
+                  {current.epic_pr?.state === "MERGED" ? ` (PR #${current.epic_pr.number})` : ""}. Worktree và nhánh epic đã được
+                  dọn; code nằm trong {current.base}, tổng kết ở file kế hoạch.
                 </div>
+              ) : current.files === 0 && current.open === 0 ? (
+                <div className="empty">Mọi thay đổi của epic đã nằm trong {current.base}.</div>
               ) : diffError ? (
                 <div className="empty">{diffError}</div>
               ) : !diff ? (

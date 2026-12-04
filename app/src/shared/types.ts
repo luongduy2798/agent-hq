@@ -128,6 +128,8 @@ export interface EpicInfo {
   total: number;
   done: number;
   open: number;
+  /** PR of the epic branch into the main branch (latest one), not the old per-task PRs. */
+  epic_pr: { number: number; url: string; state: "OPEN" | "MERGED" | "CLOSED" } | null;
   pr: string;
   worktree: string;
   local: boolean;
@@ -135,6 +137,8 @@ export interface EpicInfo {
   files: number;
   base: string;
   compare: string;
+  /** The project's main repo folder is checked out (detached) at this epic for a local test run. */
+  trying: boolean;
   /** Merged and cleaned up: no branch or worktree left, tasks stay on the board. */
   cleaned: boolean;
 }
@@ -144,7 +148,7 @@ export interface EpicDiff {
   log: string;
   truncated: boolean;
 }
-export type EpicAction = "pr" | "open" | "terminal" | "cleanup" | "cleanupPreview";
+export type EpicAction = "pr" | "open" | "terminal" | "cleanup" | "cleanupPreview" | "prepare" | "try" | "tryBack";
 
 export type Action = "start" | "stop" | "dispatch" | "install";
 export interface ActionResult {

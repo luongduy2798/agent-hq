@@ -481,6 +481,23 @@ table.projects {
   background: #15281f;
   color: #8fe0b5;
 }
+.pill.warn {
+  background: #2e2614;
+  color: #f0c878;
+}
+.trying-tag {
+  color: #7fd8e6;
+}
+.trying-note {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #102a2e;
+  color: #b5e9f1;
+}
+.pill.merged {
+  background: #261d38;
+  color: #c4a8ff;
+}
 .progress {
   height: 4px;
   border-radius: 2px;

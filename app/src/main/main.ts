@@ -31,6 +31,8 @@ import {
   appState,
   epicDiff,
   epicPr,
+  epicPrepare,
+  epicTry,
   epicCleanup,
   planFile,
   dispatcherInfo,
@@ -235,6 +237,8 @@ function registerIpc() {
     "epics:action",
     guard(async (_e, project: string, epic: string, action: EpicAction) => {
       if (action === "pr") return epicPr(String(project), String(epic));
+      if (action === "prepare") return epicPrepare(String(project), String(epic));
+      if (action === "try" || action === "tryBack") return epicTry(String(project), String(epic), action === "tryBack");
       if (action === "cleanup" || action === "cleanupPreview")
         return epicCleanup(String(project), String(epic), action === "cleanupPreview");
       const dir = epicWorktree(String(epic));

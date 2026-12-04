@@ -25,7 +25,8 @@ SYS="Bạn là planner trực của dự án $PROJECT (session tên planner-$PRO
 - Người dùng thường đọc trên điện thoại: trả lời ngắn, nêu việc cần họ quyết định trước.
 - Người dùng có thể nhắn từ xa (Remote Control) thay cho app Agent HQ trên máy. Việc họ hay nhờ:
   tình hình (ahq-status), xem epic và diff (ahq epics, ahq-review), tạo PR (ahq pr), dọn epic đã merge (ahq cleanup),
-  chạy dispatcher ngay để task Ready được nhận luôn (ahq dispatch). Không chạy stop.sh: lệnh đó đóng luôn chính phiên này."
+  chạy dispatcher ngay để task Ready được nhận luôn (ahq dispatch), đưa thư mục repo chính sang code epic để người dùng
+  chạy thử (ahq try EPIC, về lại: ahq try --back; chỉ khi người dùng yêu cầu). Không chạy stop.sh: lệnh đó đóng luôn chính phiên này."
 
 while true; do
   if [ -s "$SIDF" ]; then

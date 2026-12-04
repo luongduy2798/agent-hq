@@ -368,15 +368,18 @@ export const epicWorktree = (epic: string) =>
   join(hqDir(), "worktrees", `epic-${epicName(epic)}`);
 
 export async function listEpics(): Promise<EpicInfo[]> {
-  const all: EpicInfo[] = [];
-  for (const project of readProjects()) {
-    const result = await run("/bin/bash", [join(hqDir(), "bin/ahq"), "epics", "--project", project.name], {
-      timeout: 30000,
-    });
-    if (result.code !== 0) throw new Error(`ahq epics lỗi (${project.name})${result.output ? `: ${result.output.slice(-400)}` : ""}`);
-    const start = result.output.indexOf("[");
-    if (start >= 0) all.push(...(JSON.parse(result.output.slice(start)) as EpicInfo[]));
-  }
+  // Các dự án chạy song song
+  const lists = await Promise.all(
+    readProjects().map(async (project) => {
+      const result = await run("/bin/bash", [join(hqDir(), "bin/ahq"), "epics", "--project", project.name], {
+        timeout: 30000,
+      });
+      if (result.code !== 0) throw new Error(`ahq epics lỗi (${project.name})${result.output ? `: ${result.output.slice(-400)}` : ""}`);
+      const start = result.output.indexOf("[");
+      return start >= 0 ? (JSON.parse(result.output.slice(start)) as EpicInfo[]) : [];
+    }),
+  );
+  const all = lists.flat();
   // Epic còn việc lên đầu, rồi epic còn thay đổi chưa merge, epic đã merge hết, cuối cùng epic đã dọn
   const rank = (e: EpicInfo) => (e.open > 0 ? 0 : e.files > 0 ? 1 : e.cleaned ? 3 : 2);
   return all.sort((a, b) => rank(a) - rank(b) || a.epic.localeCompare(b.epic));
@@ -412,6 +415,22 @@ export function epicCleanup(projectName: string, epic: string, dryRun: boolean) 
   const args = [join(hqDir(), "bin/ahq"), "cleanup", epicName(epic), "--project", projectName];
   if (dryRun) args.push("--dry-run");
   return run("/bin/bash", args, { timeout: 180000 });
+}
+
+/** Epic that exists only on origin (old flow): create the local branch and review worktree. */
+export function epicPrepare(projectName: string, epic: string) {
+  projectFor(projectName);
+  return run("/bin/bash", [join(hqDir(), "bin/ahq"), "epic", epicName(epic), "--project", projectName], {
+    timeout: 120000,
+  });
+}
+
+/** Check out the epic (detached) in the project's main repo folder, or go back to the previous branch. */
+export function epicTry(projectName: string, epic: string, back: boolean) {
+  projectFor(projectName);
+  const args = [join(hqDir(), "bin/ahq"), "try"];
+  args.push(...(back ? ["--back"] : [epicName(epic)]), "--project", projectName);
+  return run("/bin/bash", args, { timeout: 120000 });
 }
 
 export function epicPr(projectName: string, epic: string) {

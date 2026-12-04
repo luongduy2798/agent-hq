@@ -170,13 +170,14 @@ ensure_epic() {
 # Task không có epic giữ nhánh (đó là kết quả). Chỉ xóa đánh dấu khi đã dọn sạch, lỗi thì lượt sau thử lại.
 # Transcript của worker (~/.claude/projects/...-worktrees-T-n) vẫn giữ: ahq reject tạo lại worktree cùng đường dẫn và resume được.
 cleanup_task() {
-  local key="$1" st="$2" br="$3" ep="$4" wt="$HQ/worktrees/$1" err="" e
+  local key="$1" st="$2" br="$3" ep="$4" wt="$HQ/worktrees/$1" err="" e wl
   repo_lock || return 1
   if [ -d "$wt" ]; then
     e=$(git -C "$REPO_DIR" worktree remove --force --force "$wt" 2>&1) || err="$e"
     # Thư mục không còn là worktree đăng ký (hỏng, hoặc đã prune): xóa thẳng
-    if [ -d "$wt" ] && ! git -C "$REPO_DIR" worktree list --porcelain | grep -qxF "worktree $wt"; then
-      rm -rf "$wt"
+    # (chỉ khi git chạy được: git lỗi, vd macOS chặn quyền repo, thì để lượt sau)
+    if [ -d "$wt" ] && wl=$(git -C "$REPO_DIR" worktree list --porcelain 2>/dev/null); then
+      printf '%s\n' "$wl" | grep -qxF "worktree $wt" || rm -rf "$wt"
     fi
   fi
   if [ "$st" = Done ] && [ -n "$ep" ] && [ -n "$br" ] && git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$br"; then

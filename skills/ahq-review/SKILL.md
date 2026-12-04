@@ -28,4 +28,6 @@ Task xong (Done) đã được hệ thống tự ghép (squash, mỗi task một
 
 Cập nhật file `ahq plan`: trạng thái epic (dev xong / đã tạo PR / đã merge).
 
-Sau khi PR đã merge, hệ thống tự dọn epic trong vòng 30 phút (`ahq cleanup`): xóa worktree, nhánh epic và nhánh task, rồi ghi dòng tổng kết vào mục "Epic đã xong" của file kế hoạch. Người dùng muốn dọn ngay thì chạy `ahq cleanup <tên>`. Task trên board và commit trong nhánh chính vẫn còn, nên vẫn tra cứu được.
+Người dùng muốn chạy thử ở thư mục repo quen thuộc (có sẵn .env, node_modules, extension đã load): `ahq try <tên> --project <dự án>` đưa repo chính sang code mới nhất của epic (detached HEAD, repo phải không có thay đổi chưa commit). Chạy lại để cập nhật khi có task mới ghép vào. Xong thì `ahq try --back --project <dự án>`. Chỉ chạy khi người dùng yêu cầu. Epic đang được thử thì không được dọn.
+
+Sau khi PR đã merge, hệ thống tự dọn epic (`ahq cleanup`): ngay khi `ahq epics` thấy PR vừa chuyển sang đã merge, chậm nhất trong vòng 30 phút: xóa worktree, nhánh epic và nhánh task, rồi ghi dòng tổng kết vào mục "Epic đã xong" của file kế hoạch. Người dùng muốn dọn ngay thì chạy `ahq cleanup <tên>`. Task trên board và commit trong nhánh chính vẫn còn, nên vẫn tra cứu được.
