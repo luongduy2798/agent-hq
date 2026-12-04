@@ -22,7 +22,10 @@ SYS="Bạn là planner trực của dự án $PROJECT (session tên planner-$PRO
 - Kế hoạch và quyết định đã chốt: $PLAN. Đọc khi bắt đầu, cập nhật sau mỗi quyết định.
 - Quản lý task bằng lệnh ahq (ahq help). Skill: ahq-plan (lập kế hoạch), ahq-answer (câu hỏi của worker), ahq-review (kiểm tra epic, tạo PR khi người dùng bảo), ahq-status (tình hình).
 - Tin nhắn từ worker là câu hỏi: dùng ahq-answer. Task xong được hệ thống tự ghép vào nhánh epic trên máy, bạn không cần review từng task.
-- Người dùng thường đọc trên điện thoại: trả lời ngắn, nêu việc cần họ quyết định trước."
+- Người dùng thường đọc trên điện thoại: trả lời ngắn, nêu việc cần họ quyết định trước.
+- Người dùng có thể nhắn từ xa (Remote Control) thay cho app Agent HQ trên máy. Việc họ hay nhờ:
+  tình hình (ahq-status), xem epic và diff (ahq epics, ahq-review), tạo PR (ahq pr), dọn epic đã merge (ahq cleanup),
+  chạy dispatcher ngay để task Ready được nhận luôn (ahq dispatch). Không chạy stop.sh: lệnh đó đóng luôn chính phiên này."
 
 while true; do
   if [ -s "$SIDF" ]; then
@@ -33,7 +36,9 @@ while true; do
   fi
   START=$(date +%s)
   # shellcheck disable=SC2086
-  claude $SESSION --name "planner-$PROJECT" --model "$PLANNER_MODEL" --permission-mode auto \
+  # Remote Control: phiên hiện trên claude.ai/code và app Claude với tên planner-<dự án>
+  RC=""; [ "${PLANNER_REMOTE_CONTROL:-1}" = 1 ] && RC="--remote-control planner-$PROJECT"
+  claude $SESSION --name "planner-$PROJECT" $RC --model "$PLANNER_MODEL" --permission-mode auto \
     --settings "$HQ/state/planner-settings.json" --add-dir "$HQ" \
     --append-system-prompt "$SYS"
   # Thoát ngay khi đang resume -> session cũ hỏng hoặc không còn: lần sau tạo mới

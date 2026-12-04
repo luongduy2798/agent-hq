@@ -41,6 +41,16 @@ export const CONFIG_FIELDS: readonly {
   { key: "DEFAULT_EFFORT", label: "Effort mặc định của worker", secret: false, options: EFFORT_OPTIONS },
   { key: "WORKER_MAX_TURNS", label: "Số lượt tối đa mỗi lần chạy", secret: false },
   { key: "PLANNER_MODEL", label: "Model của planner", secret: false, options: MODEL_OPTIONS },
+  {
+    key: "PLANNER_REMOTE_CONTROL",
+    label: "Remote Control cho planner",
+    secret: false,
+    options: [
+      { value: "1", label: "Bật: nhắn planner từ claude.ai/code, app Claude" },
+      { value: "0", label: "Tắt: chỉ dùng trên máy này" },
+    ],
+    unset: "Chưa đặt (mặc định: Bật)",
+  },
   { key: "DISPATCH_INTERVAL", label: "Chu kỳ dispatcher (giây)", secret: false },
   { key: "ESCALATE_AFTER_MIN", label: "Báo câu hỏi chờ quá (phút)", secret: false },
   { key: "TELEGRAM_BOT_TOKEN", label: "Telegram bot token", secret: true },

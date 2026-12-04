@@ -10,6 +10,8 @@ Hệ thống agent chạy tự động trên Mac, dùng được cho nhiều d�
 | **Board** ([agent-hq-board](https://github.com/luongduy2798/agent-hq-board)) | Service riêng (SQLite + web kanban), chạy trên Ubuntu hoặc local. Lưu trạng thái, phụ thuộc, câu hỏi, PR, chi phí. | Không dùng model |
 | **Bạn** | Giao mục tiêu, trả lời câu hỏi planner không tự quyết được, kiểm tra epic khi dev xong rồi tạo PR vào nhánh chính | |
 
+Ở xa máy Mac (ví dụ ở nhà): planner bật Remote Control (`PLANNER_REMOTE_CONTROL=1`, mặc định), nên mỗi planner hiện trên claude.ai/code và app Claude trên điện thoại với tên `planner-<dự án>`. Nhắn cho planner như ngồi ở máy: giao mục tiêu, hỏi tình hình, xem epic, tạo PR, `ahq dispatch` để task Ready chạy ngay. Board web dùng để xem và kéo task, trả lời câu hỏi của worker. Máy Mac cần bật và có mạng.
+
 Mỗi dự án có planner riêng (một cửa sổ tmux, session Claude, file kế hoạch `plans/<dự án>.md`). Board, dispatcher và giới hạn `MAX_WORKERS` dùng chung: dispatcher chia lượt giữa các dự án, dự án đang chạy ít worker được ưu tiên, nên một dự án nhiều task không chiếm hết chỗ.
 
 ```

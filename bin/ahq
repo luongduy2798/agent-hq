@@ -32,6 +32,7 @@ ahq pr EPIC|ID [--project P]            Push epic (hoặc nhánh task không có
 ahq cleanup [EPIC] [--project P | --all] [--dry-run]
                                        Dọn epic đã merge hết vào nhánh chính: worktree, nhánh trên máy và origin,
                                        log thô (.jsonl); ghi tổng kết vào file kế hoạch. Task trên board giữ nguyên
+ahq dispatch                            Chạy dispatcher ngay (giao task Ready/Resume, không chờ lượt 2 phút)
 ahq notify "tin nhắn"                   Gửi Telegram
 ahq open                                In địa chỉ web của board
 
@@ -416,6 +417,11 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
         cleanup_epic "$name" "$(printf '%s' "$all" | jq -c --arg e "$e" '[.[] | select(.epic == $e)]')" "$dry"
       done
     done ;;
+
+  dispatch)
+    [ -f "$HQ/state/paused" ] && die "Hệ thống đang tạm dừng (stop.sh). Chạy start.sh hoặc bấm Start trong app."
+    /bin/bash "$HQ/dispatcher.sh" manual
+    echo "Đã chạy dispatcher. Worker đang chạy: $(tmux list-windows -t workers -F '#W' 2>/dev/null | grep -c '^T-')" ;;
 
   notify)
     notify "$*" && echo "Đã gửi." ;;
