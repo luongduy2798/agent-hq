@@ -1,7 +1,7 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   type Action,
@@ -313,6 +313,55 @@ function epicStatus(e: EpicInfo): { label: string; cls: string } {
   return { label: "đã merge", cls: "merged" };
 }
 
+/** Thanh bước tiến của epic: task xong → ghép vào epic → PR → merge, kèm ô số liệu. */
+function EpicProgress({ e }: { e: EpicInfo }) {
+  const tasksDone = e.total > 0 && e.open === 0;
+  const merged = e.files === 0 && e.open === 0;
+  const prOpen = e.epic_pr?.state === "OPEN";
+  const steps: { label: string; sub: string; st: "done" | "now" | "todo" }[] = [
+    { label: "Task xong", sub: `${e.done}/${e.total} task`, st: tasksDone ? "done" : "now" },
+    { label: "Ghép vào epic", sub: tasksDone ? "đã squash" : "đang ghép", st: tasksDone ? "done" : "todo" },
+    {
+      label: e.epic_pr ? `PR #${e.epic_pr.number}` : "Tạo PR",
+      sub: merged ? "đã xong" : prOpen ? "đang mở, chờ review" : e.epic_pr ? PR_STATE[e.epic_pr.state] ?? "" : "chưa tạo",
+      st: merged ? "done" : tasksDone ? "now" : "todo",
+    },
+    { label: "Merge", sub: `vào ${e.base}`, st: merged ? "done" : "todo" },
+  ];
+  return (
+    <>
+      <div className="stepper">
+        {steps.map((s, i) => (
+          <Fragment key={s.label}>
+            {i > 0 && <div className={steps[i - 1].st === "done" ? "step-line on" : "step-line"} />}
+            <div className={`step ${s.st}`}>
+              <i>{s.st === "done" ? "✓" : ""}</i>
+              {s.label}
+              <small>{s.sub}</small>
+            </div>
+          </Fragment>
+        ))}
+      </div>
+      <div className="stats">
+        <div className="stat">
+          <b>{e.files}</b>
+          <span>file khác {e.compare}</span>
+        </div>
+        <div className="stat">
+          <b>
+            {e.done}/{e.total}
+          </b>
+          <span>task đã ghép</span>
+        </div>
+        <div className="stat">
+          <b>{e.open}</b>
+          <span>task còn mở</span>
+        </div>
+      </div>
+    </>
+  );
+}
+
 // Giữ kết quả lần trước khi rời tab, để quay lại tab Epic hiện ngay rồi mới làm mới ở nền
 let epicsCache: EpicInfo[] | null = null;
 const diffCache = new Map<string, EpicDiff>();
@@ -573,6 +622,7 @@ function EpicsTab({ state }: { state: AppState }) {
             </header>
             <div className="epic-body">
               <div className="epic-meta">
+                <EpicProgress e={current} />
                 {current.epic_pr && (
                   <p>
                     PR #{current.epic_pr.number} · {PR_STATE[current.epic_pr.state] ?? current.epic_pr.state}:{" "}
