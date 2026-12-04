@@ -317,6 +317,59 @@ label {
 .tag.muted {
   color: var(--muted);
 }
+/* Model + effort: luôn hiện trên thẻ task và trong drawer */
+.model-badge {
+  display: inline-flex;
+  margin-left: auto;
+  border-radius: 5px;
+  overflow: hidden;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.model-badge > span {
+  padding: 0 6px;
+}
+.model.m-haiku {
+  background: #173426;
+  color: #8fe0b5;
+}
+.model.m-sonnet {
+  background: #1c2c4d;
+  color: #a9c1ff;
+}
+.model.m-opus {
+  background: #33224d;
+  color: #d3b6ff;
+}
+.model.m-default {
+  background: #2d3138;
+  color: var(--muted);
+  font-weight: 500;
+}
+.effort {
+  background: #24272d;
+  color: #c3c7cf;
+}
+.effort.e-low {
+  color: var(--muted);
+}
+.effort.e-high {
+  color: #f0b54a;
+}
+.effort.e-max {
+  color: #ff8a7a;
+}
+.drawer-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.drawer-meta .model-badge {
+  margin-left: 0;
+  font-size: 11.5px;
+}
 .chip {
   color: var(--warn);
   background: #33301f;

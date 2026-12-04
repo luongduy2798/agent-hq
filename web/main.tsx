@@ -148,6 +148,27 @@ function Login({ onDone }: { onDone: () => void }) {
   );
 }
 
+/** Model và mức suy luận worker dùng. Trống = chưa chạy, worker sẽ dùng mặc định của agent-hq. */
+function ModelBadge({ task }: { task: Task }) {
+  return (
+    <span
+      className="model-badge"
+      title={
+        task.model
+          ? `Model ${task.model}, effort ${task.effort || "mặc định"}`
+          : "Chưa chọn: worker dùng model và effort mặc định của agent-hq"
+      }
+    >
+      <span className={`model m-${task.model || "default"}`}>
+        {task.model || "mặc định"}
+      </span>
+      {task.effort && (
+        <span className={`effort e-${task.effort}`}>{task.effort}</span>
+      )}
+    </span>
+  );
+}
+
 function Card({
   task,
   byId,
@@ -175,12 +196,7 @@ function Card({
       <div className="card-top">
         <code>{task.key}</code>
         {task.project && <span className="tag">{task.project}</span>}
-        {task.model && (
-          <span className="tag muted">
-            {task.model}
-            {task.effort && `·${task.effort}`}
-          </span>
-        )}
+        <ModelBadge task={task} />
       </div>
       <div className="card-name">{task.name}</div>
       {task.status === "Needs approval" && task.question && (
@@ -388,7 +404,12 @@ function Drawer({
       <aside className="drawer" onClick={(e) => e.stopPropagation()}>
         <header className="drawer-head">
           <div>
-            {task && <code>{task.key}</code>}
+            {task && (
+              <div className="drawer-meta">
+                <code>{task.key}</code>
+                <ModelBadge task={task} />
+              </div>
+            )}
             <h2>{task ? task.name : "Task mới"}</h2>
           </div>
           <button onClick={onClose} aria-label="Đóng">
