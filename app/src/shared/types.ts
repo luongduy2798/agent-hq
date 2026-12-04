@@ -8,7 +8,7 @@ export interface Project {
 }
 
 /** Keys of config.env the app shows. Secrets come back only as "set or not". */
-export const MODELS = ["haiku", "sonnet", "opus"] as const;
+export const MODELS = ["haiku", "sonnet", "opus", "codex"] as const;
 export const EFFORTS = ["low", "medium", "high", "max"] as const;
 
 type Option = { value: string; label: string };

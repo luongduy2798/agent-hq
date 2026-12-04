@@ -83,55 +83,179 @@ Mức tự chủ: $AUTONOMY
 Lệnh test: ${TEST_CMD:-tự tìm trong repo}
 Planner cần nhắn khi hỏi: planner-$PROJECT"
 
-if [ "$MODE" = "resume" ] && [ -n "$SID" ]; then
+# Model "codex": chạy Codex CLI thay cho Claude. Ghi lại runner để lần chạy tiếp gọi đúng lệnh resume;
+# task đổi giữa Claude và Codex thì chạy mới (phiên cũ của bên kia không dùng được).
+RUNNER=claude; [ "$MODEL" = codex ] && RUNNER=codex
+PREV_RUNNER=$(cat "$HQ/state/$KEY.runner" 2>/dev/null || echo claude)
+echo "$RUNNER" > "$HQ/state/$KEY.runner"
+
+if [ "$MODE" = "resume" ] && [ -n "$SID" ] && [ "$PREV_RUNNER" = "$RUNNER" ]; then
   PROMPT="Phản hồi cho task của bạn:
 $ANSWER
 
 Tiếp tục làm task theo phản hồi trên và theo quy trình worker.
 $INFO"
-  SESSION_ARGS="--resume $SID"
+  RESUME=1
 else
-  SID=$(uuidgen | tr 'A-Z' 'a-z')
+  RESUME=""
   PROMPT="$INFO
 
 Mô tả task:
 $SPEC
 ${ANSWER:+
 Ghi chú thêm: $ANSWER}"
-  SESSION_ARGS="--session-id $SID"
 fi
 
-update_task "$ID" "$(kv session_id "$SID")" "$(kv branch "$BRANCH")" || say "Cảnh báo: không ghi được Session ID lên board"
-
 export AHQ_TASK_ID="$KEY" AHQ_PROJECT="$PROJECT"
-# shellcheck disable=SC2086
-AHQ_ACTOR=worker claude -p "$PROMPT" $SESSION_ARGS \
-  --name "$KEY" \
-  --model "$MODEL" --effort "$EFFORT" \
-  --permission-mode auto \
-  --settings "$HQ/state/worker-settings.json" \
-  --append-system-prompt-file "$HQ/skills/ahq-work/SKILL.md" \
-  --max-turns "${WORKER_MAX_TURNS:-200}" \
-  --output-format stream-json --verbose \
-  2>>"$HQ/logs/$KEY.err" \
-  | tee -a "$LOGJ" \
-  | jq -R -r --unbuffered '
-      fromjson? |
-      if .type == "assistant" then
-        (.message.content[]? |
-          if .type == "text" then "💬 " + (.text | gsub("\n"; " ") | .[0:400])
-          elif .type == "tool_use" then "🔧 " + .name + " " + ((.input.command // .input.file_path // .input.pattern // .input.description // "") | tostring | gsub("\n"; " ") | .[0:160])
-          else empty end)
-      elif .type == "result" then
-        "🏁 KẾT THÚC: " + (.subtype // "?") + " | lượt=" + ((.num_turns // 0) | tostring) + " | chi phí≈$" + ((.total_cost_usd // 0) | tostring)
-      else empty end' \
-  | tee -a "$LOGT"
+LOGJ_START=$(wc -l < "$LOGJ" 2>/dev/null || echo 0)
 
-# Ghi số liệu
-RESULT=$(tail -n 200 "$LOGJ" | jq -R -c 'fromjson? | select(.type == "result")' | tail -n1)
-SUBTYPE=$(printf '%s' "$RESULT" | jq -r '.subtype // "unknown"' 2>/dev/null)
-RUN_COST=$(printf '%s' "$RESULT" | jq -r '.total_cost_usd // 0' 2>/dev/null)
-RUN_TURNS=$(printf '%s' "$RESULT" | jq -r '.num_turns // 0' 2>/dev/null)
+# Máy có thể có nhiều bản codex (Homebrew, nvm...) và PATH trong tmux khác terminal: chọn bản mới nhất,
+# hoặc theo CODEX_BIN trong config.env
+codex_bin() {
+  if [ -n "$CODEX_BIN" ]; then echo "$CODEX_BIN"; return; fi
+  local c v best="" bestv=""
+  while IFS= read -r c; do
+    [ -x "$c" ] || continue
+    v=$("$c" --version 2>/dev/null | awk '{print $NF}')
+    [ -n "$v" ] || continue
+    if [ -z "$bestv" ] || [ "$(printf '%s\n%s\n' "$bestv" "$v" | sort -V | tail -n1)" != "$bestv" ]; then
+      best="$c"; bestv="$v"
+    fi
+  done < <({ which -a codex 2>/dev/null; ls -d "$HOME"/.nvm/versions/node/*/bin/codex 2>/dev/null; } | awk '!seen[$0]++')
+  echo "${best:-codex}"
+}
+
+# Commit thay đổi của worker Codex trong worktree: kết thúc merge epic đang dở (nếu có), rồi commit phần còn lại
+codex_commit() {
+  COMMIT_ERR=""
+  if git grep -n -I -E '^(<<<<<<<|>>>>>>>) ' -- . >/dev/null 2>&1; then
+    COMMIT_ERR="còn dấu conflict trong: $(git grep -l -I -E '^(<<<<<<<|>>>>>>>) ' -- . | tr '\n' ' ')"
+    return 1
+  fi
+  git add -A || { COMMIT_ERR="git add lỗi"; return 1; }
+  if [ -f "$(git rev-parse --git-path MERGE_HEAD)" ]; then
+    COMMIT_ERR=$(git commit -q --no-edit 2>&1) || return 1
+    say "Đã commit merge epic cho Codex"
+  fi
+  if ! git diff --cached --quiet; then
+    local summary
+    summary=$(cat "$HQ/state/$KEY.summary" 2>/dev/null)
+    COMMIT_ERR=$(git commit -q -m "$KEY: $NAME" ${summary:+-m "$summary"} 2>&1) || return 1
+    say "Đã commit thay đổi của Codex ($(git rev-parse --short HEAD))"
+  fi
+  COMMIT_ERR=""
+}
+
+if [ "$RUNNER" = codex ]; then
+  CODEX=$(codex_bin)
+  say "Codex: $CODEX ($("$CODEX" --version 2>/dev/null))"
+  case "$EFFORT" in low|medium|high) CEFF="$EFFORT" ;; max) CEFF=xhigh ;; *) CEFF=medium ;; esac
+  # Sandbox workspace-write: Codex chỉ ghi được trong worktree, state/ và logs/ của HQ; có mạng vì lệnh ahq
+  # gọi board. Codex luôn khóa thư mục .git nên không tự commit được: script lo phần git (merge epic khi
+  # conflict, commit khi xong). Danh sách chặn lệnh của worker Claude không áp cho Codex.
+  CODEX_CFG=(-c 'approval_policy="never"' -c 'sandbox_mode="workspace-write"'
+    -c "sandbox_workspace_write.writable_roots=[\"$HQ/state\",\"$HQ/logs\"]"
+    -c 'sandbox_workspace_write.network_access=true'
+    -c 'shell_environment_policy.inherit="all"'
+    -c "model_reasoning_effort=\"$CEFF\"")
+  CODEX_RULES="Bạn là worker Codex của agent-hq, chạy trong sandbox: không ghi được thư mục .git.
+- KHÔNG chạy git add, commit, merge, rebase, stash, checkout hay push: sẽ lỗi. Hệ thống tự commit khi bạn xong.
+- Làm xong (đã sửa file, chạy test pass) thì chạy: ahq finish \$AHQ_TASK_ID \"<tóm tắt>\". Bỏ qua bước commit trong quy trình.
+- Cần hỏi thì chạy ahq ask rồi kết thúc; hệ thống tự báo planner (bạn không có SendMessage).
+- Không tạo PR."
+  # Ghép epic bị conflict: chỉ dẫn trong phản hồi bảo rebase, nhưng Codex không ghi được .git. Script merge
+  # epic mới nhất vào nhánh task; còn conflict thì để Codex sửa các file đó, script commit merge sau.
+  if [ -n "$EPIC" ] && [ -f "$HQ/state/$KEY.conflicts" ] && [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ] \
+    && ! git merge-base --is-ancestor "$EPIC" HEAD 2>/dev/null; then
+    if git merge -q --no-edit "$EPIC" >>"$LOGT" 2>&1; then
+      say "Đã merge $EPIC mới nhất vào nhánh task (không conflict)"
+      CODEX_RULES="$CODEX_RULES
+- Hệ thống đã merge $EPIC mới nhất vào nhánh task, không conflict. Bỏ qua chỉ dẫn rebase: chạy lại test rồi ahq finish."
+    else
+      CONFLICTS=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
+      say "Merge $EPIC có conflict: $CONFLICTS"
+      CODEX_RULES="$CODEX_RULES
+- Hệ thống đang merge $EPIC mới nhất vào nhánh task và bị conflict ở: $CONFLICTS
+  Bỏ qua chỉ dẫn rebase: sửa các file đó cho hết dấu <<<<<<< ======= >>>>>>>, giữ đúng ý cả hai bên, chạy test, rồi ahq finish."
+    fi
+  fi
+  # Prompt đưa qua stdin ("-"): quy trình bắt đầu bằng "---" sẽ bị hiểu nhầm là cờ nếu để làm tham số
+  if [ -n "$RESUME" ]; then
+    CODEX_CMD=("$CODEX" exec resume --json "${CODEX_CFG[@]}" "$SID" -)
+    CODEX_PROMPT="$CODEX_RULES
+
+$PROMPT"
+  else
+    CODEX_CMD=("$CODEX" exec --json -C "$WT" "${CODEX_CFG[@]}" -)
+    CODEX_PROMPT="$(cat "$HQ/skills/ahq-work/SKILL.md")
+
+$CODEX_RULES
+
+$PROMPT"
+  fi
+  printf '%s\n' "$CODEX_PROMPT" | AHQ_ACTOR=worker "${CODEX_CMD[@]}" 2>>"$HQ/logs/$KEY.err" \
+    | tee -a "$LOGJ" \
+    | jq -R -r --unbuffered '
+        fromjson? |
+        if .type == "item.completed" and .item.type == "agent_message" then "💬 " + (.item.text | gsub("\n"; " ") | .[0:400])
+        elif .type == "item.started" and .item.type == "command_execution" then "🔧 " + (.item.command | gsub("\n"; " ") | .[0:160])
+        elif .type == "turn.completed" then "🏁 KẾT THÚC: success"
+        elif .type == "turn.failed" or .type == "error" then "🏁 KẾT THÚC: lỗi " + ((.error.message // .message // "") | tostring | .[0:300])
+        else empty end' \
+    | tee -a "$LOGT"
+  NEW_EVENTS=$(tail -n +"$((LOGJ_START + 1))" "$LOGJ")
+  if [ -z "$RESUME" ]; then
+    SID=$(printf '%s\n' "$NEW_EVENTS" | jq -R -r 'fromjson? | select(.type == "thread.started") | .thread_id' | head -n1)
+    [ -n "$SID" ] && { update_task "$ID" "$(kv session_id "$SID")" "$(kv branch "$BRANCH")" || say "Cảnh báo: không ghi được Session ID lên board"; }
+  fi
+  if printf '%s\n' "$NEW_EVENTS" | jq -R -e -s 'split("\n") | map(fromjson? // empty) | any(.type == "turn.completed")' >/dev/null; then
+    SUBTYPE=success
+  else
+    SUBTYPE=error
+  fi
+  # Commit giúp Codex khi task đã sang Review (Codex đã ahq finish)
+  if [ "$(get_task "$ID" | prop status)" = "Review" ]; then
+    codex_commit || ahq ask "$ID" "Không commit được thay đổi của worker Codex: $COMMIT_ERR. Xem $WT" >/dev/null
+  fi
+  RUN_COST=0
+  RUN_TURNS=$(printf '%s\n' "$NEW_EVENTS" | jq -R -s 'split("\n") | map(fromjson? // empty) | map(select(.type == "item.completed" and .item.type == "command_execution")) | length')
+else
+  if [ -n "$RESUME" ]; then
+    SESSION_ARGS="--resume $SID"
+  else
+    SID=$(uuidgen | tr 'A-Z' 'a-z')
+    SESSION_ARGS="--session-id $SID"
+  fi
+  update_task "$ID" "$(kv session_id "$SID")" "$(kv branch "$BRANCH")" || say "Cảnh báo: không ghi được Session ID lên board"
+  # shellcheck disable=SC2086
+  AHQ_ACTOR=worker claude -p "$PROMPT" $SESSION_ARGS \
+    --name "$KEY" \
+    --model "$MODEL" --effort "$EFFORT" \
+    --permission-mode auto \
+    --settings "$HQ/state/worker-settings.json" \
+    --append-system-prompt-file "$HQ/skills/ahq-work/SKILL.md" \
+    --max-turns "${WORKER_MAX_TURNS:-200}" \
+    --output-format stream-json --verbose \
+    2>>"$HQ/logs/$KEY.err" \
+    | tee -a "$LOGJ" \
+    | jq -R -r --unbuffered '
+        fromjson? |
+        if .type == "assistant" then
+          (.message.content[]? |
+            if .type == "text" then "💬 " + (.text | gsub("\n"; " ") | .[0:400])
+            elif .type == "tool_use" then "🔧 " + .name + " " + ((.input.command // .input.file_path // .input.pattern // .input.description // "") | tostring | gsub("\n"; " ") | .[0:160])
+            else empty end)
+        elif .type == "result" then
+          "🏁 KẾT THÚC: " + (.subtype // "?") + " | lượt=" + ((.num_turns // 0) | tostring) + " | chi phí≈$" + ((.total_cost_usd // 0) | tostring)
+        else empty end' \
+    | tee -a "$LOGT"
+
+  # Ghi số liệu
+  RESULT=$(tail -n +"$((LOGJ_START + 1))" "$LOGJ" | jq -R -c 'fromjson? | select(.type == "result")' | tail -n1)
+  SUBTYPE=$(printf '%s' "$RESULT" | jq -r '.subtype // "unknown"' 2>/dev/null)
+  RUN_COST=$(printf '%s' "$RESULT" | jq -r '.total_cost_usd // 0' 2>/dev/null)
+  RUN_TURNS=$(printf '%s' "$RESULT" | jq -r '.num_turns // 0' 2>/dev/null)
+fi
 RUN=$(jq -nc --arg c "${RUN_COST:-0}" --arg t "${RUN_TURNS:-0}" '{cost: ($c|tonumber? // 0), turns: ($t|tonumber? // 0)}')
 api POST "tasks/$ID/run" "$RUN" >/dev/null || say "Cảnh báo: không ghi được số liệu"
 
@@ -150,6 +274,13 @@ elif [ "$STATUS" = "In progress" ]; then
   STATUS="Needs approval"
 fi
 say "Trạng thái cuối: $STATUS"
+# Worker Codex không có SendMessage: báo câu hỏi vào cửa sổ planner của dự án (ghi rõ nguồn)
+if [ "$RUNNER" = codex ] && [ "$STATUS" = "Needs approval" ] \
+  && tmux list-windows -t planner -F '#W' 2>/dev/null | grep -qxF "$PROJECT"; then
+  Q=$(get_task "$ID" | prop question | tr '\n' ' ')
+  tmux send-keys -t "planner:$PROJECT" -l "[Tin tự động từ worker $KEY (Codex), không phải người dùng] $KEY đang chờ trả lời: $Q (xử lý bằng skill ahq-answer)" \
+    && sleep 1 && tmux send-keys -t "planner:$PROJECT" Enter && say "Đã báo câu hỏi cho planner-$PROJECT"
+fi
 # Chạy dispatcher ngay: task phụ thuộc (hoặc vòng rebase) bắt đầu luôn
 kick 5
 # Tạo hoặc cập nhật PR vào nhánh chính (không merge). Người dùng merge lúc nào cũng được.

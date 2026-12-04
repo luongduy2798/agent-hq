@@ -33,7 +33,7 @@ Lệnh quản lý task: `ahq`. `$AHQ_TASK_ID` là ID task của bạn.
 Cách hỏi:
 1. Commit phần đã làm (nếu có).
 2. `ahq ask $AHQ_TASK_ID "<câu hỏi ngắn, các phương án, phương án bạn đề xuất>"`
-3. Nhắn câu hỏi đó cho session planner bằng SendMessage.
+3. Nhắn câu hỏi đó cho session planner bằng SendMessage. Worker Codex không có SendMessage thì bỏ qua bước này: hệ thống tự báo planner.
 4. Kết thúc. Khi có câu trả lời, bạn được chạy lại với đầy đủ ngữ cảnh cũ.
 
 ## Không bao giờ

@@ -38,6 +38,8 @@ Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn khôn
 | Tính năng nhiều file, refactor vừa, bug chưa rõ nguyên nhân | sonnet | high |
 | Kiến trúc, migration, auth/bảo mật, xử lý đồng thời, debug khó | opus | high hoặc max |
 
+**Worker Codex:** `--model codex` cho worker chạy Codex CLI trên máy thay cho Claude (dùng model trong config Codex của máy; effort low/medium/high/max đổi thành mức suy luận của Codex, max = xhigh). Với task Codex vẫn chọn effort theo cột Effort của bảng trên, luôn ghi rõ `--effort`. Dùng khi người dùng yêu cầu, hoặc khi model mặc định (DEFAULT_MODEL) là codex. Codex hỏi bằng `ahq ask`; hệ thống gõ câu hỏi vào cửa sổ planner với dòng "[Tin tự động từ worker T-n (Codex)...]": xử lý như câu hỏi worker bình thường (skill ahq-answer).
+
 Xét cả độ rủi ro, không chỉ độ dài. Dùng `--autonomy "Ask first"` cho task có migration, sửa hoặc xóa dữ liệu, đổi API public, thêm thư viện hoặc dịch vụ mới. Còn lại dùng `Auto`.
 
 ## 4. Trình bày trước khi tạo

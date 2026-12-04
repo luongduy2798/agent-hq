@@ -188,7 +188,7 @@ cleanup_task() {
     log "$key dọn chưa xong, lượt sau thử lại: $(printf '%s' "$err" | tr '\n' ' ' | cut -c1-300)"
     return 1
   fi
-  rm -f "$HQ/state/$key.id" "$HQ/state/$key.summary" "$HQ/state/$key.conflicts"
+  rm -f "$HQ/state/$key.id" "$HQ/state/$key.summary" "$HQ/state/$key.conflicts" "$HQ/state/$key.runner"
   log "$key dọn worktree ($st)"
 }
 

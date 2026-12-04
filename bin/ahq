@@ -11,7 +11,7 @@ ahq plan [--project P]                  In đường dẫn file kế hoạch c�
 ahq list [--all] [STATUS]               Task đang mở của dự án hiện tại (--all: mọi dự án)
 ahq show ID                             Chi tiết task (ID: 12 hoặc T-12)
 ahq add --name "..." --spec "..." [--project P] [--epic epic/x] [--area "..."]
-       [--blocked-by ID,ID] [--model haiku|sonnet|opus] [--effort low|medium|high|max]
+       [--blocked-by ID,ID] [--model haiku|sonnet|opus|codex] [--effort low|medium|high|max]
        [--autonomy Auto|"Ask first"] [--status Backlog|Waiting|Ready]
                                        Tạo task. Có --blocked-by thì mặc định Waiting, không thì Ready
 ahq update ID [--name|--spec|--area|--epic|--blocked-by|--model|--effort|--autonomy|--status ...]
@@ -231,7 +231,7 @@ cleanup_epic_run() {
   [ -n "$dels" ] && { git -C "$REPO_DIR" push -q origin --delete $dels 2>&1 || echo "Cảnh báo: không xóa được một số nhánh trên origin"; }
   repo_unlock
   for t in $(printf '%s' "$tasks" | jq -r '.[] | .key'); do
-    rm -f "$HQ/logs/$t.jsonl" "$HQ/state/$t.id" "$HQ/state/$t.summary" "$HQ/state/$t.conflicts"
+    rm -f "$HQ/logs/$t.jsonl" "$HQ/state/$t.id" "$HQ/state/$t.summary" "$HQ/state/$t.conflicts" "$HQ/state/$t.runner"
   done
   rm -f "$HQ/state/epic-$PROJECT-$name.done"
 
@@ -631,7 +631,7 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
       "$HQ/state/epic-$name-"*.done
     rmdir "$HQ/state/prs-$name.lock" "$HQ/state/cleanup-$name-"*.lock 2>/dev/null
     for k in $keys; do
-      rm -f "$HQ/state/$k.id" "$HQ/state/$k.summary" "$HQ/state/$k.conflicts"
+      rm -f "$HQ/state/$k.id" "$HQ/state/$k.summary" "$HQ/state/$k.conflicts" "$HQ/state/$k.runner"
       [ -n "$del" ] && rm -f "$HQ/logs/$k".*
     done
     # File kế hoạch cất vào plans/archive/

@@ -111,6 +111,17 @@ Backlog ─(planner viết spec)─▶ Waiting ─(phụ thuộc Done)─▶ Rea
 - Câu hỏi chờ quá `ESCALATE_AFTER_MIN` phút mà chưa ai xử lý thì dispatcher tự báo Telegram.
 - Worker không được push, tạo hay merge PR, đụng vào nhánh epic, hay tự đổi trạng thái task ngoài `ahq finish/ask/fail` (chặn bằng `templates/worker-settings.json`). Việc ghép vào epic do script làm, có khóa repo nên nhiều worker xong cùng lúc không đụng nhau.
 
+## Worker Codex
+Task có model `codex` được làm bằng Codex CLI trên máy (`codex exec`) thay cho Claude. Model và tài khoản Codex lấy theo `~/.codex/config.toml`. Effort low/medium/high/max đổi thành mức suy luận của Codex (max = xhigh). Muốn mọi task đều dùng Codex thì đặt model mặc định (DEFAULT_MODEL) = codex trong Cài đặt của app.
+
+Quy trình giống worker Claude: worktree riêng, `ahq finish` / `ahq ask` / `ahq fail`, tự ghép vào epic, được trả lời thì chạy tiếp (`codex exec resume`). Khác:
+- Codex chạy trong sandbox `workspace-write`: chỉ ghi được trong worktree của task, `state/` và `logs/`; có mạng vì lệnh ahq gọi board. Sandbox luôn khóa thư mục `.git`, nên Codex không tự commit: Codex sửa file rồi `ahq finish`, worker-run.sh commit giúp.
+- Ghép epic bị conflict: worker-run.sh merge epic mới nhất vào nhánh task (thay cho rebase), Codex sửa các file conflict, script commit merge rồi ghép lại.
+- Codex không nhắn planner được. Khi task Codex chờ trả lời, worker-run.sh gõ câu hỏi vào cửa sổ planner, có ghi rõ là tin tự động.
+- Danh sách chặn lệnh của worker Claude (`templates/worker-settings.json`) không áp cho Codex; sandbox thay vai trò đó.
+- Không giới hạn số lượt (WORKER_MAX_TURNS). Chi phí ghi $0 vì Codex tính theo gói.
+- Máy có nhiều bản codex (Homebrew, nvm) thì worker chọn bản mới nhất; đặt `CODEX_BIN` trong config.env để chỉ định.
+
 ## Trường của task trên board
 `key` (T-12), name, project, status, epic, area, spec, blocked_by, model, effort, autonomy, question, answer, session_id, branch, pr, attempts, turns, cost_usd, escalated, source_url (link trang gốc của task import từ bản cũ).
 cost_usd là chi phí quy đổi theo giá API do Claude Code báo, dùng để so sánh độ nặng giữa các task. Mỗi thay đổi được ghi vào lịch sử task (ai làm: planner, worker, dispatcher, web).
