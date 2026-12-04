@@ -2,7 +2,6 @@ import { createHmac } from "node:crypto";
 import { resolve } from "node:path";
 import { handleRequest } from "../server/index";
 import { SQLiteDatabase, applyMigrations } from "../server/node-db";
-import type { ImportOptions } from "../server/notion";
 import type { Env } from "../server/types";
 
 export const ORIGIN = "http://board.test";
@@ -38,7 +37,6 @@ export async function agent(
   method: string,
   path: string,
   body?: unknown,
-  options: ImportOptions = {},
   actor = "planner",
 ) {
   const response = await handleRequest(
@@ -53,7 +51,6 @@ export async function agent(
     }),
     env,
     {},
-    options,
   );
   return { status: response.status, body: (await response.json()) as any };
 }

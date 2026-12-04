@@ -8,7 +8,6 @@ export interface Env {
   ADMIN_PASSWORD_HASH: string;
   SESSION_SECRET: string;
   API_TOKEN: string;
-  NOTION_TOKEN?: string;
 }
 export interface PreparedStatement {
   bind(...values: unknown[]): PreparedStatement;

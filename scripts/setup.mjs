@@ -72,7 +72,6 @@ const vars =
     `ADMIN_PASSWORD_HASH=hmac1:${encoded(salt)}:${encoded(hash)}`,
     `SESSION_SECRET=${randomBytes(32).toString("base64")}`,
     `API_TOKEN=${encoded(randomBytes(32))}`,
-    "NOTION_TOKEN=",
     "PORT=8790",
     "DB_PATH=./data/agent-hq-board.sqlite",
     "TRUSTED_PROXY_IP=",

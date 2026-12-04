@@ -28,7 +28,6 @@ import {
   taskEvents,
   updateTask,
 } from "./tasks";
-import { importNotion, type ImportOptions } from "./notion";
 
 const json = (
   value: unknown,
@@ -50,7 +49,6 @@ async function route(
   request: Request,
   env: Env,
   context: RequestContext,
-  options: ImportOptions,
 ): Promise<Response> {
   const url = new URL(request.url),
     path = url.pathname,
@@ -110,10 +108,6 @@ async function route(
     );
   if (path === "/api/tasks" && method === "POST")
     return json(createTask(env, await jsonBody(request), actor), 201);
-  if (path === "/api/import/notion" && method === "POST")
-    return json(
-      await importNotion(env, await jsonBody(request), actor, options),
-    );
   const task = path.match(/^\/api\/tasks\/([^/]+)(?:\/(run|events))?$/);
   if (task) {
     const id = parseId(decodeURIComponent(task[1]));
@@ -136,11 +130,10 @@ export async function handleRequest(
   request: Request,
   env: Env,
   context: RequestContext,
-  options: ImportOptions = {},
 ) {
   let response: Response;
   try {
-    response = await route(request, env, context, options);
+    response = await route(request, env, context);
   } catch (error) {
     if (!(error instanceof AppError))
       console.error(error instanceof Error ? error.message : error);

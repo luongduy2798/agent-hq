@@ -86,7 +86,6 @@ test("question sets question_at and resets escalated; events recorded", async ()
     "PATCH",
     "/api/tasks/1",
     { question: "Which DB?", status: "Needs approval" },
-    {},
     "worker",
   );
   assert.ok(asked.body.question_at);

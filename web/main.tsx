@@ -67,12 +67,6 @@ const ERRORS: Record<string, string> = {
     "Task vừa bị đổi trạng thái ở nơi khác. Tải lại rồi thử lại.",
   dependency_cycle: "Phụ thuộc tạo thành vòng lặp.",
   task_not_found: "Không tìm thấy task.",
-  notion_not_configured: "Server chưa có NOTION_TOKEN.",
-  notion_user_not_found: "Không tìm thấy người dùng Notion với email này.",
-  notion_http_401: "NOTION_TOKEN không hợp lệ.",
-  notion_http_404:
-    "Không thấy database. Đã thêm integration vào Connections của database chưa?",
-  invalid_notion_database: "Link hoặc ID database không hợp lệ.",
   invalid_name: "Tên task không được trống.",
 };
 const message = (error: unknown) => {
@@ -212,7 +206,6 @@ function Card({
         {task.cost_usd > 0 && (
           <span className="muted">${task.cost_usd.toFixed(2)}</span>
         )}
-        {task.source_url && <span className="muted">Notion</span>}
       </div>
     </article>
   );
@@ -612,7 +605,7 @@ function Drawer({
             </dl>
             {task.source_url && (
               <a href={task.source_url} target="_blank" rel="noreferrer">
-                Mở trang Notion gốc
+                Mở trang gốc
               </a>
             )}
             <h3>Lịch sử</h3>
@@ -631,105 +624,6 @@ function Drawer({
           </section>
         )}
       </aside>
-    </div>
-  );
-}
-
-function ImportDialog({
-  projects,
-  defaultProject,
-  onClose,
-  onDone,
-}: {
-  projects: string[];
-  defaultProject: string;
-  onClose: () => void;
-  onDone: (text: string) => void;
-}) {
-  const [form, setForm] = useState({
-    database: "",
-    project: defaultProject,
-    people_prop: "",
-    person_email: "",
-    spec_prop: "",
-  });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const field = (name: keyof typeof form) => ({
-    value: form[name],
-    onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
-      setForm({ ...form, [name]: event.target.value }),
-  });
-  return (
-    <div className="overlay" onClick={onClose}>
-      <form
-        className="dialog"
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={async (event) => {
-          event.preventDefault();
-          setBusy(true);
-          setError("");
-          const body = Object.fromEntries(
-            Object.entries(form).filter(([, value]) => value.trim()),
-          );
-          try {
-            const r = await api<{
-              created: number;
-              updated: number;
-              skipped: number;
-            }>("/import/notion", "POST", body);
-            onDone(
-              `Import xong: ${r.created} mới, ${r.updated} cập nhật, ${r.skipped} bỏ qua`,
-            );
-          } catch (e) {
-            setError(message(e));
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <h2>Import từ Notion</h2>
-        <p>
-          Task vào cột Backlog. Import lại sẽ cập nhật task còn ở Backlog. Thêm
-          integration của server vào Connections của database trước.
-        </p>
-        <label>
-          Link hoặc ID database
-          <input required autoFocus {...field("database")} />
-        </label>
-        <label>
-          Dự án
-          <input list="projects-import" {...field("project")} />
-          <datalist id="projects-import">
-            {projects.map((p) => (
-              <option key={p} value={p} />
-            ))}
-          </datalist>
-        </label>
-        <div className="row">
-          <label>
-            Cột người phụ trách
-            <input placeholder="Assignee" {...field("people_prop")} />
-          </label>
-          <label>
-            Email của bạn
-            <input type="email" {...field("person_email")} />
-          </label>
-        </div>
-        <label>
-          Cột chứa mô tả (tùy chọn)
-          <input placeholder="Description" {...field("spec_prop")} />
-        </label>
-        {error && <div className="error">{error}</div>}
-        <div className="row end">
-          <button type="button" onClick={onClose}>
-            Hủy
-          </button>
-          <button className="primary" disabled={busy}>
-            {busy ? "Đang import…" : "Import"}
-          </button>
-        </div>
-      </form>
     </div>
   );
 }
@@ -783,7 +677,6 @@ function Board({ onLogout }: { onLogout: () => void }) {
   const [search, setSearch] = useState("");
   const [showClosed, setShowClosed] = useState(false);
   const [open, setOpen] = useState<Task | "new" | null>(null);
-  const [importing, setImporting] = useState(false);
   const [toast, setToast] = useState("");
 
   const load = useCallback(async () => {
@@ -918,7 +811,6 @@ function Board({ onLogout }: { onLogout: () => void }) {
             busy={refreshing}
             onClick={() => void refresh(true)}
           />
-          <button onClick={() => setImporting(true)}>Import Notion</button>
           <button className="primary" onClick={() => setOpen("new")}>
             + Task
           </button>
@@ -956,18 +848,6 @@ function Board({ onLogout }: { onLogout: () => void }) {
             void refresh(true);
           }}
           notify={setToast}
-        />
-      )}
-      {importing && (
-        <ImportDialog
-          projects={projects}
-          defaultProject={project}
-          onClose={() => setImporting(false)}
-          onDone={(text) => {
-            setImporting(false);
-            setToast(text);
-            void refresh(true);
-          }}
         />
       )}
       {toast && (

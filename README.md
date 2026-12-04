@@ -4,7 +4,6 @@ Bảng task cho [agent-hq](../agent-hq), thay cho Notion. Đây là một Node s
 
 - **REST API** cho `ahq`, dispatcher và worker (xác thực bằng Bearer token).
 - **Web kanban**: xem, tạo, sửa, kéo thả task, trả lời câu hỏi của worker. Dùng được trên điện thoại.
-- **Import từ Notion**: kéo task của bạn từ database Notion của team về cột Backlog.
 
 Dữ liệu lưu trong SQLite (`node:sqlite`). Production chạy bằng Docker Compose. Môi trường phát triển chạy bằng Node 24.16 trở lên.
 
@@ -32,7 +31,6 @@ docker inspect --format '{{(index .NetworkSettings.Networks "chillix-proxy").IPA
 Nếu `.env` đã có thì lệnh giữ nguyên file. Tiếp theo:
 
 - Điền IP container NPM vừa in ra vào `TRUSTED_PROXY_IP`. NPM phải ghi đè `X-Real-IP` bằng `$remote_addr`. App chỉ tin header này khi IP socket khớp IP của NPM, và dùng nó để giới hạn số lần đăng nhập.
-- Muốn dùng Import Notion thì điền thêm `NOTION_TOKEN`.
 
 ```sh
 docker compose config --quiet
@@ -113,24 +111,9 @@ Mọi request `/api/*` cần một trong hai cách xác thực:
 | GET, PATCH, DELETE | `/api/tasks/:id`                     | id là `42` hoặc `T-42`. PATCH nhận `expect_status`, trả 409 nếu trạng thái đã đổi                                                                |
 | POST               | `/api/tasks/:id/run`                 | `{cost, turns}`: cộng dồn chi phí, số lượt và số lần chạy                                                                                        |
 | GET                | `/api/tasks/:id/events`              | lịch sử thay đổi                                                                                                                                 |
-| POST               | `/api/import/notion`                 | `{database, project?, people_prop?, person_email?, spec_prop?, filter?}`                                                                         |
 
 Trạng thái: `Backlog`, `Waiting`, `Ready`, `In progress`, `Needs approval`, `Resume`, `Review`, `Done`, `Failed`, `Cancelled`. Dispatcher không động tới Backlog. Planner chuyển task từ Backlog thành task có spec rồi đặt Ready hoặc Waiting.
 
-## Import từ Notion
+## Task từ Notion của team
 
-1. Tạo internal integration tại notion.so/profile/integrations, rồi điền secret vào `NOTION_TOKEN` trong `.env` của board.
-2. Ở database Notion của team, vào `•••` > **Connections** và thêm integration đó.
-3. Trên web, bấm **Import Notion** và điền:
-   - link database
-   - dự án
-   - tùy chọn: tên cột người phụ trách (kiểu People) và email của bạn, để chỉ lấy task của bạn
-   - tùy chọn: cột chứa mô tả
-
-Cũng có thể dùng lệnh `ahq import-notion --db <link> --people-prop Assignee --person-email you@x.com`.
-
-Cách import hoạt động:
-
-- Tên task lấy từ cột title. Spec gồm cột mô tả, nội dung trang (chuyển thành markdown) và link về trang gốc.
-- Task mới vào Backlog. Import lại sẽ cập nhật những task còn ở Backlog, task đã vào luồng thì giữ nguyên.
-- Mỗi lần import lấy tối đa 200 trang.
+Board không import Notion. Task trên Notion không có phụ thuộc, spec hay model theo cấu trúc của agent-hq. Planner đọc task của bạn qua Notion MCP (connector Notion trong Claude Code), tự chia việc, đặt phụ thuộc và model, rồi tạo task bằng `ahq add` (link trang Notion ghi trong spec).
