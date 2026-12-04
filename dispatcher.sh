@@ -4,6 +4,7 @@
 #  2. Báo Telegram nếu câu hỏi chờ quá lâu chưa ai xử lý
 #  3. Chạy worker cho task Resume rồi Ready (tối đa MAX_WORKERS)
 #  4. Dọn worktree (và nhánh task đã ghép vào epic) của task Done/Cancelled
+#  5. Xóa log cũ;  6. mỗi 30 phút dọn epic đã merge (ahq cleanup --all)
 # Được gọi bởi launchd và bởi kick (ngay khi task đổi trạng thái).
 HQ="$(cd "$(dirname "$0")" && pwd)"
 source "$HQ/lib/common.sh"
@@ -69,31 +70,19 @@ for st in Resume Ready; do
   done
 done
 
-# 4. Dọn worktree
-for f in "$HQ"/state/T-*.id; do
-  [ -e "$f" ] || continue
-  key=$(basename "$f" .id)
+# 4. Dọn worktree và nhánh của task Done/Cancelled. Xét cả state/T-*.id lẫn thư mục worktrees/T-*,
+#    nên lần dọn nào bị lỗi thì lượt sau dọn lại.
+keys=$( { ls "$HQ"/state/ 2>/dev/null | sed -n 's/^\(T-[0-9]*\)\.id$/\1/p'; ls "$HQ"/worktrees/ 2>/dev/null | grep -E '^T-[0-9]+$'; } | sort -u)
+for key in $keys; do
   has_window "$key" && continue
-  id=$(cat "$f")
-  page=$(get_task "$id") || continue
+  page=$(get_task "$key" 2>/dev/null) || continue
   s=$(printf '%s' "$page" | prop status)
   case "$s" in
     Done|Cancelled)
       p=$(printf '%s' "$page" | prop project)
-      if project_names | grep -qx "${p:-$(project_names | head -n1)}"; then
-        load_project "$p"
-        br=$(printf '%s' "$page" | prop branch)
-        ep=$(printf '%s' "$page" | prop epic)
-        if repo_lock; then
-          [ -d "$HQ/worktrees/$key" ] && git -C "$REPO_DIR" worktree remove --force "$HQ/worktrees/$key" 2>/dev/null
-          # Nhánh task đã squash vào epic thì xóa. Task không có epic: giữ nhánh (đó là kết quả).
-          if [ -n "$ep" ] && [ -n "$br" ] && [ "$s" = Done ]; then
-            git -C "$REPO_DIR" branch -D -q "$br" 2>/dev/null
-          fi
-          repo_unlock
-        fi
-      fi
-      rm -f "$f"; log "$key dọn worktree ($s)" ;;
+      project_names | grep -qx "${p:-$(project_names | head -n1)}" || { rm -f "$HQ/state/$key.id"; continue; }
+      load_project "$p"
+      cleanup_task "$key" "$s" "$(printf '%s' "$page" | prop branch)" "$(printf '%s' "$page" | prop epic)" ;;
   esac
 done
 for p in $(project_names); do
@@ -102,4 +91,17 @@ done
 
 [ -f "$AGAIN" ] || break
 done
+
+# 5. Log của task không đổi quá LOG_KEEP_DAYS ngày thì xóa. Log chung giữ 5000 dòng cuối.
+find "$HQ/logs" -maxdepth 1 -name 'T-*' -mtime +"${LOG_KEEP_DAYS:-30}" -delete 2>/dev/null
+if [ "$(wc -l < "$HQ/logs/agent-hq.log" 2>/dev/null || echo 0)" -gt 10000 ]; then
+  tail -n 5000 "$HQ/logs/agent-hq.log" > "$HQ/logs/agent-hq.log.tmp" && mv "$HQ/logs/agent-hq.log.tmp" "$HQ/logs/agent-hq.log"
+fi
+# 6. Mỗi 30 phút: dọn epic đã merge hết vào nhánh chính (chạy nền, cần gọi GitHub)
+if [ -z "$(find "$HQ/state" -maxdepth 1 -name cleanup.stamp -mmin -30 2>/dev/null)" ]; then
+  touch "$HQ/state/cleanup.stamp"
+  # Chỉ ghi lại epic được dọn hoặc lỗi, bỏ các dòng "bỏ qua" lặp lại mỗi lượt
+  ( nohup /bin/bash -c '"$1" cleanup --all 2>&1 | grep -v ": bỏ qua" | sed "s/^/[$(date "+%F %T")] /" >> "$2"' \
+      cleanup "$HQ/bin/ahq" "$HQ/logs/cleanup.log" >/dev/null 2>&1 & ) >/dev/null 2>&1
+fi
 exit 0

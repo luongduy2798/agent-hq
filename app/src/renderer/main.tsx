@@ -223,7 +223,7 @@ function EpicsTab() {
 
   const current = epics?.find((e) => `${e.project}/${e.epic}` === selected);
   const loadDiff = useCallback(() => {
-    if (!current) return;
+    if (!current || current.cleaned) return;
     api
       .epicDiff(current.project, current.epic)
       .then((d) => {
@@ -234,7 +234,7 @@ function EpicsTab() {
         setDiff(null);
         setDiffError(message(e));
       });
-  }, [current?.project, current?.epic]);
+  }, [current?.project, current?.epic, current?.cleaned]);
   useEffect(() => {
     setDiff(null);
     setOutput("");
@@ -244,6 +244,35 @@ function EpicsTab() {
     // Có task mới ghép vào thì tải lại diff
     loadDiff();
   }, [current?.done, current?.files]);
+
+  const cleanup = async () => {
+    if (!current) return;
+    setBusy(true);
+    setOutput("Đang kiểm tra epic đã merge chưa…");
+    try {
+      const preview = await api.epicAction(current.project, current.epic, "cleanupPreview");
+      const text = preview.output.trim();
+      if (preview.code !== 0 || !text.includes("sẽ dọn")) {
+        setOutput(text || `[exit ${preview.code}]`);
+        return;
+      }
+      setOutput("");
+      if (
+        !confirm(
+          `${text}\n\nGiữ lại: task trên board, commit trong ${current.base}, PR, log .log và file kế hoạch (thêm dòng tổng kết). Dọn ${current.epic}?`,
+        )
+      )
+        return;
+      setOutput("Đang dọn…");
+      const result = await api.epicAction(current.project, current.epic, "cleanup");
+      setOutput(`${result.output}\n[exit ${result.code}]`);
+      setEpics(await api.epics());
+    } catch (e) {
+      setOutput(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const act = async (action: "pr" | "open" | "terminal") => {
     if (!current) return;
@@ -284,7 +313,7 @@ function EpicsTab() {
         {epics?.length === 0 && <div className="empty small">Chưa có epic nào.</div>}
         {(epics ?? []).map((e) => {
           const id = `${e.project}/${e.epic}`;
-          const state = e.open > 0 ? "đang làm" : e.files > 0 ? "dev xong" : "đã merge hết";
+          const state = e.open > 0 ? "đang làm" : e.files > 0 ? "dev xong" : e.cleaned ? "đã dọn" : "đã merge hết";
           return (
             <button key={id} className={id === selected ? "row epic active" : "row epic"} onClick={() => setSelected(id)}>
               <div className="epic-line">
@@ -316,9 +345,19 @@ function EpicsTab() {
               <button disabled={busy || !current.worktree} onClick={() => act("terminal")}>
                 Mở Terminal
               </button>
-              <button className="primary" disabled={busy || !current.local || (current.files === 0 && !current.pr)} onClick={() => act("pr")}>
-                {current.pr ? "Đẩy cập nhật PR" : "Tạo PR"}
-              </button>
+              {current.open === 0 && current.files === 0 && !current.cleaned ? (
+                <button disabled={busy} onClick={cleanup} title="Xóa worktree, nhánh epic/task trên máy và origin, log thô. Giữ task, commit, PR, log .log">
+                  Dọn epic
+                </button>
+              ) : (
+                <button
+                  className="primary"
+                  disabled={busy || current.cleaned || !current.local || (current.files === 0 && !current.pr)}
+                  onClick={() => act("pr")}
+                >
+                  {current.pr ? "Đẩy cập nhật PR" : "Tạo PR"}
+                </button>
+              )}
             </header>
             <div className="epic-body">
               <div className="epic-meta">
@@ -344,7 +383,11 @@ function EpicsTab() {
                 </div>
                 {output && <pre className="output">{output}</pre>}
               </div>
-              {diffError ? (
+              {current.cleaned ? (
+                <div className="empty">
+                  Epic đã merge vào {current.base} và đã được dọn. Code nằm trong {current.base}, tổng kết ở file kế hoạch.
+                </div>
+              ) : diffError ? (
                 <div className="empty">{diffError}</div>
               ) : !diff ? (
                 <div className="empty">Đang tải diff…</div>

@@ -27,3 +27,5 @@ Task xong (Done) đã được hệ thống tự ghép (squash, mỗi task một
 6. **Chỉ khi người dùng bảo tạo PR:** `ahq pr <tên>`. Lệnh này push `epic/<tên>` và tạo PR vào nhánh chính (đã có PR thì chỉ đẩy cập nhật). Gửi link PR cho người dùng. Bạn không bao giờ merge PR vào nhánh chính.
 
 Cập nhật file `ahq plan`: trạng thái epic (dev xong / đã tạo PR / đã merge).
+
+Sau khi PR đã merge, hệ thống tự dọn epic trong vòng 30 phút (`ahq cleanup`): xóa worktree, nhánh epic và nhánh task, rồi ghi dòng tổng kết vào mục "Epic đã xong" của file kế hoạch. Người dùng muốn dọn ngay thì chạy `ahq cleanup <tên>`. Task trên board và commit trong nhánh chính vẫn còn, nên vẫn tra cứu được.

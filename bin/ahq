@@ -29,6 +29,9 @@ ahq epic NAME [--project P]             Tạo nhánh epic/NAME trên máy (từ 
 ahq epics [--project P]                 JSON các epic: tiến độ task, worktree, số file khác nhánh chính, PR
 ahq pr EPIC|ID [--project P]            Push epic (hoặc nhánh task không có epic), tạo hoặc cập nhật PR vào nhánh chính (không merge).
                                        Tự chạy sau mỗi task Done khi AUTO_PR=1
+ahq cleanup [EPIC] [--project P | --all] [--dry-run]
+                                       Dọn epic đã merge hết vào nhánh chính: worktree, nhánh trên máy và origin,
+                                       log thô (.jsonl); ghi tổng kết vào file kế hoạch. Task trên board giữ nguyên
 ahq notify "tin nhắn"                   Gửi Telegram
 ahq open                                In địa chỉ web của board
 
@@ -80,6 +83,96 @@ parse_fields() {
   done
 }
 props_json() { printf '%s\n' "$PROPS" | sed '/^$/d' | jq -sc 'add // {}'; }
+
+
+# cleanup_epic TÊN TASKS_JSON [dry]: dọn epic khi mọi task đã xong và mọi thay đổi đã vào nhánh chính.
+# Giữ: task trên board, commit trong nhánh chính, PR trên GitHub, log .log/.err, transcript của worker.
+cleanup_epic() {
+  local name="$1" tasks="$2" dry="$3" head="epic/$1" wt tip ref open prs openpr merged files remote dels urls list plan left t b
+  wt=$(epic_wt "$name")
+  open=$(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "Cancelled") | .key] | join(", ")')
+  [ -z "$open" ] || { echo "$head: bỏ qua, còn task chưa xong ($open)"; return 0; }
+  if git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$head"; then ref="$head"
+  elif git -C "$REPO_DIR" show-ref --verify -q "refs/remotes/origin/$head"; then ref="origin/$head"
+  else ref=""; fi
+  tip=""; [ -n "$ref" ] && tip=$(git -C "$REPO_DIR" rev-parse "$ref")
+
+  merged=false
+  if [ -n "$tip" ]; then
+    prs=$(cd "$REPO_DIR" && gh pr list --head "$head" --state all --json state,headRefOid,url 2>/dev/null) || prs=""
+    openpr=$(printf '%s' "${prs:-[]}" | jq -r '[.[] | select(.state == "OPEN") | .url] | join(" ")')
+    [ -z "$openpr" ] || { echo "$head: bỏ qua, PR đang mở chưa merge ($openpr)"; return 0; }
+    # PR đã merge chứa đúng đỉnh epic hiện tại
+    [ -n "$(printf '%s' "${prs:-[]}" | jq -r --arg t "$tip" '.[] | select(.state == "MERGED" and .headRefOid == $t) | .url')" ] && merged=true
+    if ! $merged; then
+      # Không có PR khớp (merge tay, AUTO_PR=0...): so nội dung các file epic đã sửa với nhánh chính
+      files=$(git -C "$REPO_DIR" diff --name-only "origin/$BASE_BRANCH...$tip")
+      if [ -z "$files" ] || git -C "$REPO_DIR" diff --name-only -z "origin/$BASE_BRANCH...$tip" \
+           | xargs -0 git -C "$REPO_DIR" diff --quiet "origin/$BASE_BRANCH" "$tip" -- ; then
+        merged=true
+      fi
+    fi
+    $merged || { echo "$head: bỏ qua, còn thay đổi chưa vào $BASE_BRANCH"; return 0; }
+  fi
+
+  # Nhánh cần xóa trên origin: epic và nhánh task (luồng cũ có push nhánh task)
+  remote=$(git -C "$REPO_DIR" for-each-ref --format='%(refname:strip=3)' refs/remotes/origin/)
+  dels=""
+  for b in "$head" $(printf '%s' "$tasks" | jq -r '.[] | .branch | select(. != null and . != "")'); do
+    printf '%s\n' "$remote" | grep -qxF "$b" && dels="$dels $b"
+  done
+  # Đã dọn từ trước (không còn nhánh, worktree, cờ nào): không làm gì, không ghi thêm vào file kế hoạch
+  left=""
+  for t in $(printf '%s' "$tasks" | jq -r '.[] | .key'); do [ -f "$HQ/logs/$t.jsonl" ] && left=1; done
+  if [ -z "$tip$dels$left" ] && [ ! -d "$wt" ] && [ ! -f "$HQ/state/epic-$PROJECT-$name.done" ]; then
+    [ -n "$CLEANUP_VERBOSE" ] && echo "$head: đã dọn từ trước"
+    return 0
+  fi
+  list=$(printf '%s' "$tasks" | jq -r '.[] | "\(.key) \(.name)"' | paste -sd ';' - | sed 's/;/; /g')
+  urls=$(printf '%s' "$tasks" | jq -r '[.[] | .pr | select(. != null and startswith("http"))] | unique | join(" ")')
+
+  if [ -n "$dry" ]; then
+    echo "$head: sẽ dọn"
+    [ -d "$wt" ] && echo "  - worktree $wt"
+    git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$head" && echo "  - nhánh $head trên máy"
+    for b in $(printf '%s' "$tasks" | jq -r '.[] | .branch | select(. != null and . != "")'); do
+      git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$b" && echo "  - nhánh $b trên máy"
+    done
+    [ -n "$dels" ] && echo "  - nhánh trên origin:$dels"
+    echo "  - log thô: $(printf '%s' "$tasks" | jq -r '.[] | "logs/\(.key).jsonl"' | paste -sd ' ' -)"
+    return 0
+  fi
+
+  repo_lock || return 1
+  if [ -d "$wt" ]; then
+    git -C "$REPO_DIR" worktree remove --force --force "$wt" 2>/dev/null
+    [ -d "$wt" ] && ! git -C "$REPO_DIR" worktree list --porcelain | grep -qxF "worktree $wt" && rm -rf "$wt"
+  fi
+  for t in $(printf '%s' "$tasks" | jq -r '.[] | .key'); do
+    [ -d "$HQ/worktrees/$t" ] && git -C "$REPO_DIR" worktree remove --force --force "$HQ/worktrees/$t" 2>/dev/null
+  done
+  git -C "$REPO_DIR" worktree prune 2>/dev/null
+  for b in "$head" $(printf '%s' "$tasks" | jq -r '.[] | .branch | select(. != null and . != "")'); do
+    git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$b" && git -C "$REPO_DIR" branch -D -q "$b" 2>/dev/null
+  done
+  # shellcheck disable=SC2086
+  [ -n "$dels" ] && { git -C "$REPO_DIR" push -q origin --delete $dels 2>&1 || echo "Cảnh báo: không xóa được một số nhánh trên origin"; }
+  repo_unlock
+  for t in $(printf '%s' "$tasks" | jq -r '.[] | .key'); do
+    rm -f "$HQ/logs/$t.jsonl" "$HQ/state/$t.id" "$HQ/state/$t.summary" "$HQ/state/$t.conflicts"
+  done
+  rm -f "$HQ/state/epic-$PROJECT-$name.done"
+
+  # Ghi lại vào file kế hoạch để planner vẫn nắm được epic này
+  plan="$HQ/plans/$PROJECT.md"
+  if [ -f "$plan" ]; then
+    grep -q '^## Epic đã xong' "$plan" || printf '\n## Epic đã xong\n' >> "$plan"
+    printf -- '- %s: %s đã merge vào %s và được dọn.%s Task: %s\n' "$(date +%F)" "$head" "$BASE_BRANCH" \
+      "${urls:+ PR: $urls.}" "$list" >> "$plan"
+  fi
+  log "[$PROJECT] dọn $head (đã merge)"
+  echo "$head: đã dọn${dels:+ (xóa trên origin:$dels)}"
+}
 
 cmd="$1"; [ $# -gt 0 ] && shift
 case "$cmd" in
@@ -224,8 +317,9 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$proj, hoặc: ahq answer $
         # Số file khác nhánh chính (diff ba chấm: chỉ phần chưa merge, kể cả khi PR trước merge kiểu squash)
         [ -n "$ref" ] && ahead=$(git -C "$REPO_DIR" diff --name-only "$cmp...$ref" 2>/dev/null | grep -c . )
         printf '%s' "$e" | jq -c --arg wt "$wt" --argjson ex "$([ -d "$wt" ] && echo true || echo false)" \
-          --argjson lb "$local_branch" --argjson ahead "${ahead:-0}" --arg base "$BASE_BRANCH" --arg cmp "$cmp" \
-          '. + {worktree: (if $ex then $wt else "" end), local: $lb, files: $ahead, base: $base, compare: $cmp}'
+          --argjson lb "$local_branch" --argjson ahead "${ahead:-0}" --arg base "$BASE_BRANCH" --arg cmp "$cmp" --arg ref "$ref" \
+          '. + {worktree: (if $ex then $wt else "" end), local: $lb, files: $ahead, base: $base, compare: $cmp,
+                cleaned: ($ref == "" and ($ex | not) and .open == 0)}'
       done
     done | jq -s . ;;
 
@@ -292,6 +386,35 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
     fi
     for i in $(printf '%s' "$tasks" | jq -r --arg u "$url" "$mine | .[] | select(.pr != \$u) | .id"); do
       update_task "$i" "$(kv pr "$url")" || true
+    done ;;
+
+  cleanup)
+    target=""; projs=""; dry=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --project) projs="$2"; shift 2 ;;
+        --all)     projs=$(project_names); shift ;;
+        --dry-run) dry=1; shift ;;
+        -*) die "Tham số không rõ: $1" ;;
+        *) target="${1#epic/}"; CLEANUP_VERBOSE=1; shift ;;
+      esac
+    done
+    [ -n "$projs" ] || { require_project ""; projs="$PROJECT"; }
+    for p in $projs; do
+      load_project "$p"
+      repo_lock || continue
+      git -C "$REPO_DIR" fetch -q --prune origin 2>/dev/null || echo "Cảnh báo: git fetch $p thất bại"
+      repo_unlock
+      all=$(api GET "tasks?project=$(uri "$p")") || continue
+      epics=$(printf '%s' "$all" | jq -r '[.[] | .epic | select(. != null and startswith("epic/"))] | unique | .[]')
+      [ -n "$target" ] && epics=$(printf '%s
+' "$epics" | grep -xF "epic/$target")
+      [ -n "$target" ] && [ -z "$epics" ] && echo "Không có epic/$target trong dự án $p"
+      for e in $epics; do
+        name="${e#epic/}"
+        case "$name" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+        cleanup_epic "$name" "$(printf '%s' "$all" | jq -c --arg e "$e" '[.[] | select(.epic == $e)]')" "$dry"
+      done
     done ;;
 
   notify)

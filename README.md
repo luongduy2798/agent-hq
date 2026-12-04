@@ -93,6 +93,11 @@ Backlog ─(planner viết spec)─▶ Waiting ─(phụ thuộc Done)─▶ Rea
 - **Review** = worker đã dev xong, đang được ghép (squash) vào nhánh epic trên máy, chỉ trong vài giây. **Done** = đã ghép vào epic. Task phụ thuộc chạy ngay sau đó và có sẵn code này.
 - Ghép bị conflict (task khác đã ghép trước) thì task về **Resume** để worker `git rebase epic/<tên>`. Quá 2 lần thì chuyển Needs approval; sửa tay rồi chạy `ahq merge <mã>`.
 - Không có PR cho từng task. Cả epic xong thì bạn được báo, kiểm tra trong `worktrees/epic-<tên>` hoặc tab Epic của app, rồi tạo một PR bằng `ahq pr <tên>`.
+- **Dọn dẹp** (tự động, chỉ dọn thứ tạo lại được):
+  - Task Done/Cancelled: dispatcher xóa worktree `worktrees/T-<số>` và nhánh `task/*` đã ghép vào epic. Lỗi thì lượt sau dọn lại.
+  - Epic đã merge hết vào nhánh chính (PR đã merge, hoặc merge tay) và không còn task mở: cứ 30 phút dispatcher chạy `ahq cleanup --all` (hoặc bấm **Dọn epic** trong tab Epic). Lệnh này xóa worktree `worktrees/epic-<tên>`, nhánh `epic/<tên>` và nhánh task trên máy lẫn origin, log thô `logs/T-<số>.jsonl`, rồi ghi một dòng tổng kết vào mục "Epic đã xong" của `plans/<dự án>.md`. Xem trước bằng `ahq cleanup <tên> --dry-run`. Kết quả ghi ở `logs/cleanup.log`.
+  - Log `logs/T-*` không đổi quá `LOG_KEEP_DAYS` ngày (mặc định 30) bị xóa; `logs/agent-hq.log` giữ 5000 dòng cuối.
+  - Giữ lại để vẫn còn ngữ cảnh: task trên board (spec, câu hỏi, trả lời, lịch sử), commit squash trong nhánh chính ("T-n: tên" kèm tóm tắt), PR trên GitHub, file kế hoạch, `logs/T-<số>.log`, transcript của worker (`~/.claude/projects`). `ahq reject` một task đã dọn sẽ tạo lại worktree cùng đường dẫn nên worker vẫn resume được.
 - **Resume** chạy lại worker bằng `--resume <session>`, nên worker nhớ những gì đã làm. Planner có thể nâng model khi trả lời.
 - **Backlog** là task nháp (tạo trên web). Dispatcher không động tới.
 - Dispatcher nhận task có điều kiện (`expect_status`): nếu bạn vừa kéo task sang cột khác trên web thì nó bỏ qua, không chạy trùng.
@@ -123,5 +128,5 @@ agent-hq/
 - **Worker lỗi ngay:** xem `logs/T-<số>.err`. Nếu báo không nhận ra một flag, chạy `claude update`.
 - **Task kẹt ở In progress sau khi khởi động lại máy:** `ahq status <id> Resume` (hoặc `Ready` để làm lại).
 - **Planner liên tục thoát:** xem cửa sổ planner trong tmux. Thử `rm state/planner-<dự án>.sid`.
-- **Worktree thừa:** `git -C <repo> worktree list`, rồi `git -C <repo> worktree remove --force <đường dẫn>`.
+- **Worktree thừa:** dispatcher tự dọn worktree của task Done/Cancelled. Còn sót thì `git -C <repo> worktree list`, rồi `git -C <repo> worktree remove --force <đường dẫn>`. Epic đã merge mà chưa được dọn: `ahq cleanup <tên> --dry-run` để xem lý do.
 - **Sửa skill:** sửa trong `skills/`, rồi chạy lại `./install.sh` để copy sang `~/.claude/skills`.

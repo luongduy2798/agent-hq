@@ -74,6 +74,8 @@ export interface EpicInfo {
   files: number;
   base: string;
   compare: string;
+  /** Merged and cleaned up: no branch or worktree left, tasks stay on the board. */
+  cleaned: boolean;
 }
 export interface EpicDiff {
   stat: string;
@@ -81,7 +83,7 @@ export interface EpicDiff {
   log: string;
   truncated: boolean;
 }
-export type EpicAction = "pr" | "open" | "terminal";
+export type EpicAction = "pr" | "open" | "terminal" | "cleanup" | "cleanupPreview";
 
 export type Action = "start" | "stop" | "dispatch" | "install";
 export interface ActionResult {

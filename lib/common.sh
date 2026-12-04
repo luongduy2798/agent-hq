@@ -166,6 +166,31 @@ ensure_epic() {
   repo_unlock
 }
 
+# cleanup_task KEY STATUS BRANCH EPIC: xóa worktree của task, và nhánh task nếu đã squash vào epic.
+# Task không có epic giữ nhánh (đó là kết quả). Chỉ xóa đánh dấu khi đã dọn sạch, lỗi thì lượt sau thử lại.
+# Transcript của worker (~/.claude/projects/...-worktrees-T-n) vẫn giữ: ahq reject tạo lại worktree cùng đường dẫn và resume được.
+cleanup_task() {
+  local key="$1" st="$2" br="$3" ep="$4" wt="$HQ/worktrees/$1" err="" e
+  repo_lock || return 1
+  if [ -d "$wt" ]; then
+    e=$(git -C "$REPO_DIR" worktree remove --force --force "$wt" 2>&1) || err="$e"
+    # Thư mục không còn là worktree đăng ký (hỏng, hoặc đã prune): xóa thẳng
+    if [ -d "$wt" ] && ! git -C "$REPO_DIR" worktree list --porcelain | grep -qxF "worktree $wt"; then
+      rm -rf "$wt"
+    fi
+  fi
+  if [ "$st" = Done ] && [ -n "$ep" ] && [ -n "$br" ] && git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$br"; then
+    e=$(git -C "$REPO_DIR" branch -D -q "$br" 2>&1) || err="$err $e"
+  fi
+  repo_unlock
+  if [ -d "$wt" ] || { [ "$st" = Done ] && [ -n "$ep" ] && [ -n "$br" ] && git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$br"; }; then
+    log "$key dọn chưa xong, lượt sau thử lại: $(printf '%s' "$err" | tr '\n' ' ' | cut -c1-300)"
+    return 1
+  fi
+  rm -f "$HQ/state/$key.id" "$HQ/state/$key.summary" "$HQ/state/$key.conflicts"
+  log "$key dọn worktree ($st)"
+}
+
 # kick [GIÂY_CHỜ]: chạy dispatcher ngay (nền) để task tiếp theo không phải chờ tới lượt launchd.
 # Worker gọi kèm thời gian chờ để cửa sổ tmux của nó đóng trước (không chiếm chỗ).
 kick() {

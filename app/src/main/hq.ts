@@ -93,7 +93,11 @@ export function run(
             : error
               ? 1
               : 0;
-        resolve({ code, output: `${stdout}${stderr}`.trimEnd() });
+        let output = `${stdout}${stderr}`.trimEnd();
+        // Bị dừng do quá giờ: thường vì macOS đang hỏi quyền truy cập thư mục (Desktop, Documents) của repo
+        if (error && (error as any).killed)
+          output += `${output ? "\n" : ""}Hết thời gian chờ (${Math.round((options.timeout ?? 15000) / 1000)} giây). Nếu repo nằm trong Desktop hoặc Documents, kiểm tra hộp thoại xin quyền truy cập của macOS.`;
+        resolve({ code, output });
       },
     );
   });
@@ -340,12 +344,12 @@ export async function listEpics(): Promise<EpicInfo[]> {
     const result = await run("/bin/bash", [join(hqDir(), "bin/ahq"), "epics", "--project", project.name], {
       timeout: 30000,
     });
-    if (result.code !== 0) throw new Error(result.output || `ahq epics lỗi (${project.name})`);
+    if (result.code !== 0) throw new Error(`ahq epics lỗi (${project.name})${result.output ? `: ${result.output.slice(-400)}` : ""}`);
     const start = result.output.indexOf("[");
     if (start >= 0) all.push(...(JSON.parse(result.output.slice(start)) as EpicInfo[]));
   }
-  // Epic còn việc lên đầu, rồi epic còn thay đổi chưa merge, cuối cùng epic đã merge hết
-  const rank = (e: EpicInfo) => (e.open > 0 ? 0 : e.files > 0 ? 1 : 2);
+  // Epic còn việc lên đầu, rồi epic còn thay đổi chưa merge, epic đã merge hết, cuối cùng epic đã dọn
+  const rank = (e: EpicInfo) => (e.open > 0 ? 0 : e.files > 0 ? 1 : e.cleaned ? 3 : 2);
   return all.sort((a, b) => rank(a) - rank(b) || a.epic.localeCompare(b.epic));
 }
 
@@ -372,6 +376,13 @@ export async function epicDiff(projectName: string, epic: string): Promise<EpicD
     truncated: diff.output.length > DIFF_LIMIT,
     log: log.output,
   };
+}
+
+export function epicCleanup(projectName: string, epic: string, dryRun: boolean) {
+  projectFor(projectName);
+  const args = [join(hqDir(), "bin/ahq"), "cleanup", epicName(epic), "--project", projectName];
+  if (dryRun) args.push("--dry-run");
+  return run("/bin/bash", args, { timeout: 180000 });
 }
 
 export function epicPr(projectName: string, epic: string) {
