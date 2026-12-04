@@ -1,5 +1,7 @@
 import React, {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -37,6 +39,8 @@ type Task = {
   cost_usd: number;
   escalated: boolean;
   source_url: string | null;
+  /** Model thật lần chạy gần nhất (claude-sonnet-5-5, gpt-6.2-sol...). */
+  run_model: string;
   blocked_by: number[];
   deps_done: boolean;
   created_at: string;
@@ -63,8 +67,81 @@ const BOARD = [
 const CLOSED = ["Failed", "Cancelled"];
 const ALL_STATUSES = [...BOARD, ...CLOSED];
 const MODELS = ["", "haiku", "sonnet", "opus", "codex"];
-const EFFORTS = ["", "low", "medium", "high", "max"];
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const DONE_LIMIT = 15;
+
+/** Model Codex có trên máy Mac. Task chọn "codex/<slug>" thì worker Codex chạy model đó. */
+interface CodexModel {
+  slug: string;
+  name: string;
+  desc?: string;
+  efforts: string[];
+}
+/** Model trên máy Mac (dispatcher gửi lên qua `ahq models --sync`). */
+interface MachineModels {
+  codex: CodexModel[];
+  /** Model Codex dùng khi task chọn "codex" (config Codex trên máy). */
+  codex_default: string;
+  /** Alias Claude -> model thật lần chạy gần nhất (sonnet -> claude-sonnet-5-5). */
+  claude: Record<string, string>;
+}
+const NO_MODELS: MachineModels = { codex: [], codex_default: "", claude: {} };
+const Models = createContext<MachineModels>(NO_MODELS);
+
+const isCodex = (model: string) => model === "codex" || model.startsWith("codex/");
+const codexSlug = (model: string, m: MachineModels) =>
+  model === "codex" ? m.codex_default : model.startsWith("codex/") ? model.slice(6) : "";
+
+/** Tên dễ đọc: claude-sonnet-5-5 -> Sonnet 5.5; slug Codex -> tên trong danh sách. */
+function prettyModel(id: string, m: MachineModels) {
+  const codex = m.codex.find((c) => c.slug === id);
+  if (codex) return codex.name;
+  const claude = /^claude-([a-z]+)-(\d+(?:-\d{1,2})*)(?:-\d{8})?$/.exec(id);
+  if (claude) return `${claude[1][0].toUpperCase()}${claude[1].slice(1)} ${claude[2].replace(/-/g, ".")}`;
+  return id;
+}
+
+/** Model thật của task: lần chạy gần nhất, hoặc model mà alias/codex đang trỏ tới trên máy. */
+function actualModel(model: string, m: MachineModels, runModel = "") {
+  if (runModel) return runModel;
+  if (isCodex(model)) return codexSlug(model, m);
+  return m.claude[model] ?? "";
+}
+
+/** Nhãn ngắn: "Sonnet 5.5", "codex · GPT-6.2-Sol"; chưa biết model thật thì dùng tên alias. */
+function modelLabel(model: string, m: MachineModels, runModel = "") {
+  if (!model) return "mặc định";
+  const actual = actualModel(model, m, runModel);
+  if (isCodex(model)) return `codex · ${actual ? prettyModel(actual, m) : "mặc định trên máy"}`;
+  return actual ? prettyModel(actual, m) : model;
+}
+
+/** Các lựa chọn model: Claude (kèm model thật), codex (model mặc định trên máy), rồi từng model Codex. */
+function modelOptions(m: MachineModels, current: string, withDefault: boolean) {
+  const options: { value: string; label: string; title?: string }[] = MODELS.filter((v) => withDefault || v).map((v) => {
+    if (!v) return { value: v, label: "mặc định" };
+    if (v === "codex") {
+      const def = m.codex_default ? prettyModel(m.codex_default, m) : "";
+      return { value: v, label: `codex · mặc định trên máy${def ? ` (${def})` : ""}` };
+    }
+    return { value: v, label: m.claude[v] ? `${v} · ${prettyModel(m.claude[v], m)}` : v };
+  });
+  for (const c of m.codex)
+    options.push({ value: `codex/${c.slug}`, label: `codex · ${c.name}`, title: c.desc });
+  if (current && !options.some((o) => o.value === current))
+    options.push({ value: current, label: modelLabel(current, m) });
+  return options;
+}
+
+/** Mức suy luận model hỗ trợ: Claude low..max; Codex theo danh sách của model (có model tới ultra). */
+function effortOptions(model: string, m: MachineModels, current = "") {
+  let list = CLAUDE_EFFORTS;
+  if (isCodex(model)) {
+    const codex = m.codex.find((c) => c.slug === codexSlug(model, m));
+    list = codex?.efforts.length ? codex.efforts : ["low", "medium", "high", "xhigh"];
+  }
+  return current && !list.includes(current) ? [...list, current] : list;
+}
 
 const ERRORS: Record<string, string> = {
   invalid_password: "Sai mật khẩu.",
@@ -156,21 +233,22 @@ function Login({ onDone }: { onDone: () => void }) {
 
 /** Model và mức suy luận worker dùng. Trống = chưa chạy, worker sẽ dùng mặc định của agent-hq. */
 function ModelBadge({ task }: { task: Task }) {
+  const models = useContext(Models);
+  const actual = actualModel(task.model, models, task.run_model);
+  const label = modelLabel(task.model, models, task.run_model);
   return (
     <span
       className="model-badge"
       title={
         task.model
-          ? `Model ${task.model}, effort ${task.effort || "mặc định"}`
-          : "Chưa chọn: worker dùng model và effort mặc định của agent-hq"
+          ? `Model ${task.model}${actual && actual !== task.model ? ` → ${actual}` : ""}${
+              task.run_model ? " (lần chạy gần nhất)" : ""
+            }, mức suy luận ${task.effort || "mặc định"}`
+          : "Chưa chọn: worker dùng model và mức suy luận mặc định của agent-hq"
       }
     >
-      <span className={`model m-${task.model || "default"}`}>
-        {task.model || "mặc định"}
-      </span>
-      {task.effort && (
-        <span className={`effort e-${task.effort}`}>{task.effort}</span>
-      )}
+      <span className={`model m-${isCodex(task.model) ? "codex" : task.model || "default"}`}>{label}</span>
+      {task.effort && <span className={`effort e-${task.effort}`}>{task.effort}</span>}
     </span>
   );
 }
@@ -344,6 +422,7 @@ function Drawer({
   onSaved: () => void;
   notify: (text: string) => void;
 }) {
+  const models = useContext(Models);
   const [draft, setDraft] = useState<Draft>(
     task ? toDraft(task) : { ...EMPTY, project: defaultProject },
   );
@@ -454,10 +533,12 @@ function Drawer({
                     }
                   >
                     <option value="">
-                      Giữ model ({task.model || "mặc định"})
+                      Giữ model ({modelLabel(task.model, models, task.run_model)})
                     </option>
-                    {MODELS.filter(Boolean).map((m) => (
-                      <option key={m}>{m}</option>
+                    {modelOptions(models, "", false).map((o) => (
+                      <option key={o.value} value={o.value} title={o.title}>
+                        {o.label}
+                      </option>
                     ))}
                   </select>
                   <select
@@ -467,9 +548,9 @@ function Drawer({
                     }
                   >
                     <option value="">
-                      Giữ effort ({task.effort || "mặc định"})
+                      Giữ mức suy luận ({task.effort || "mặc định"})
                     </option>
-                    {EFFORTS.filter(Boolean).map((m) => (
+                    {effortOptions(upgrade.model || task.model, models).map((m) => (
                       <option key={m}>{m}</option>
                     ))}
                   </select>
@@ -532,17 +613,17 @@ function Drawer({
           <label>
             Model
             <select value={draft.model} onChange={set("model")}>
-              {MODELS.map((m) => (
-                <option key={m} value={m}>
-                  {m || "mặc định"}
+              {modelOptions(models, draft.model, true).map((o) => (
+                <option key={o.value} value={o.value} title={o.title}>
+                  {o.label}
                 </option>
               ))}
             </select>
           </label>
           <label>
-            Effort
+            Mức suy luận
             <select value={draft.effort} onChange={set("effort")}>
-              {EFFORTS.map((m) => (
+              {["", ...effortOptions(draft.model, models, draft.effort)].map((m) => (
                 <option key={m} value={m}>
                   {m || "mặc định"}
                 </option>
@@ -831,19 +912,22 @@ function Board({ onLogout }: { onLogout: () => void }) {
   const [open, setOpen] = useState<Task | "new" | null>(null);
   const [toast, setToast] = useState("");
   const [dispatcher, setDispatcher] = useState<DispatcherState | null>(null);
+  const [machineModels, setMachineModels] = useState<MachineModels>(NO_MODELS);
   // Báo app Mac rằng board hỗ trợ chạy bên trong app, để app ẩn thanh công cụ trùng của nó
   useEffect(() => appBridge?.ready(), []);
 
   const load = useCallback(async () => {
     try {
-      const [list, names, state] = await Promise.all([
+      const [list, names, state, codex] = await Promise.all([
         api<Task[]>("/tasks"),
         api<string[]>("/projects"),
         api<DispatcherState>("/dispatcher").catch(() => null),
+        api<MachineModels>("/models").catch(() => null),
       ]);
       setTasks(list);
       setProjects(names);
       setDispatcher(state);
+      if (codex) setMachineModels(codex);
     } catch (e) {
       setToast(message(e));
     }
@@ -946,6 +1030,7 @@ function Board({ onLogout }: { onLogout: () => void }) {
   }
 
   return (
+    <Models.Provider value={machineModels}>
     <div className="app">
       <header className={appBridge ? "top embedded" : "top"}>
         <div className="top-left">
@@ -1053,6 +1138,7 @@ function Board({ onLogout }: { onLogout: () => void }) {
         </div>
       )}
     </div>
+    </Models.Provider>
   );
 }
 

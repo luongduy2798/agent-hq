@@ -16,6 +16,7 @@ import {
   textField,
 } from "./security";
 import { dispatcherState, recordDispatcherRun } from "./dispatcher";
+import { machineModels, setMachineModels } from "./models";
 import {
   addProjects,
   deleteProject,
@@ -102,6 +103,12 @@ async function route(
     // Chỉ dispatcher (token) được ghi; web chỉ đọc
     if (actor === "web") throw new AppError("forbidden", 403);
     return json(recordDispatcherRun(env, await jsonBody(request)), 201);
+  }
+  if (path === "/api/models" && method === "GET") return json(machineModels(env));
+  if (path === "/api/models" && method === "PUT") {
+    // Chỉ máy Mac (token) gửi danh sách; web chỉ đọc
+    if (actor === "web") throw new AppError("forbidden", 403);
+    return json(setMachineModels(env, await jsonBody(request)));
   }
   if (path === "/api/projects" && method === "GET")
     return json(listProjects(env));

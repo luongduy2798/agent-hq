@@ -287,3 +287,51 @@ test("delete project: refuses busy, cancels or deletes tasks, web is forbidden",
   });
   assert.equal(web.status, 403);
 });
+
+test("models: codex/<model>, xhigh/ultra, run_model, list from the Mac, web is read-only", async () => {
+  const env = await makeEnv();
+  const task = await agent(env, "POST", "/api/tasks", { name: "C", model: "codex/gpt-6.2-sol", effort: "ultra" });
+  assert.equal(task.status, 201);
+  assert.equal(task.body.model, "codex/gpt-6.2-sol");
+  assert.equal(task.body.effort, "ultra");
+  assert.equal((await agent(env, "POST", "/api/tasks", { name: "X", model: "sonnet", effort: "xhigh" })).status, 201);
+  for (const model of ["codex/", "codex/a b", "gpt-5"])
+    assert.equal((await agent(env, "POST", "/api/tasks", { name: "X", model })).status, 400);
+
+  // Worker ghi model thật; lần chạy không gửi model thì giữ giá trị cũ
+  const id = task.body.id;
+  assert.equal((await agent(env, "POST", `/api/tasks/${id}/run`, { cost: 0, turns: 3, model: "gpt-6.2-sol" })).body.run_model, "gpt-6.2-sol");
+  assert.equal((await agent(env, "POST", `/api/tasks/${id}/run`, { cost: 0, turns: 1 })).body.run_model, "gpt-6.2-sol");
+  assert.equal((await agent(env, "POST", `/api/tasks/${id}/run`, { model: "bad model" })).status, 400);
+
+  assert.deepEqual((await agent(env, "GET", "/api/models")).body, { codex: [], codex_default: "", claude: {}, updated_at: null });
+  const saved = await agent(env, "PUT", "/api/models", {
+    codex: [
+      { slug: "gpt-6.2-sol", name: "GPT-6.2-Sol", efforts: ["low", "high", "xhigh"] },
+      { slug: "gpt-5.5" },
+    ],
+    codex_default: "gpt-6.2-sol",
+    claude: { sonnet: "claude-sonnet-5-5", other: "x" },
+  });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body.codex[1], { slug: "gpt-5.5", name: "gpt-5.5", desc: "", efforts: [] });
+  assert.equal(saved.body.codex_default, "gpt-6.2-sol");
+  assert.deepEqual(saved.body.claude, { sonnet: "claude-sonnet-5-5" });
+  assert.equal((await agent(env, "PUT", "/api/models", { codex: [{ slug: "bad slug" }] })).status, 400);
+  assert.equal((await agent(env, "PUT", "/api/models", { claude: { opus: "bad id" } })).status, 400);
+
+  const login = await raw(env, "/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: ORIGIN },
+    body: JSON.stringify({ password: PASSWORD }),
+  });
+  const cookie = login.headers.get("Set-Cookie")!.split(";")[0];
+  const read = await raw(env, "/api/models", { headers: { Cookie: cookie } });
+  assert.equal(read.body.codex.length, 2);
+  const write = await raw(env, "/api/models", {
+    method: "PUT",
+    headers: { Cookie: cookie, Origin: ORIGIN, "Content-Type": "application/json", "X-CSRF-Token": login.body.csrf },
+    body: JSON.stringify({ codex: [] }),
+  });
+  assert.equal(write.status, 403);
+});

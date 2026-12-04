@@ -15,7 +15,7 @@ export const STATUSES = [
 export type Status = (typeof STATUSES)[number];
 const CLOSED = new Set<string>(["Done", "Cancelled"]);
 const MODELS = ["", "haiku", "sonnet", "opus", "codex"];
-const EFFORTS = ["", "low", "medium", "high", "max"];
+const EFFORTS = ["", "low", "medium", "high", "xhigh", "max", "ultra"];
 const AUTONOMY = ["Auto", "Ask first"];
 
 export interface TaskRow {
@@ -40,6 +40,8 @@ export interface TaskRow {
   cost_usd: number;
   escalated: number;
   source_url: string | null;
+  /** Model thật lần chạy gần nhất (vd claude-sonnet-5-5, gpt-6.2-sol), worker ghi qua /run. */
+  run_model: string;
   created_at: string;
   updated_at: string;
 }
@@ -93,6 +95,15 @@ function oneOf(value: unknown, field: string, options: readonly string[]) {
   return value;
 }
 
+/** Model của Claude, "codex" (model mặc định của Codex trên máy) hoặc "codex/<model>". */
+const RUN_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,79}$/;
+export const CODEX_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function modelValue(value: unknown) {
+  if (typeof value === "string" && value.startsWith("codex/") && CODEX_SLUG.test(value.slice(6)))
+    return value;
+  return oneOf(value, "model", MODELS);
+}
+
 /** Validates a create/update body into column values. */
 function columns(body: Record<string, any>) {
   const out: Record<string, string | number> = {};
@@ -100,7 +111,7 @@ function columns(body: Record<string, any>) {
     if (body[field] !== undefined) out[field] = text(body[field], field);
   if (body.status !== undefined)
     out.status = oneOf(body.status, "status", STATUSES);
-  if (body.model !== undefined) out.model = oneOf(body.model, "model", MODELS);
+  if (body.model !== undefined) out.model = modelValue(body.model);
   if (body.effort !== undefined)
     out.effort = oneOf(body.effort, "effort", EFFORTS);
   if (body.autonomy !== undefined)
@@ -323,17 +334,22 @@ export function recordRun(
     throw new AppError("invalid_cost");
   if (!Number.isInteger(turns) || turns < 0 || turns > 100000)
     throw new AppError("invalid_turns");
+  const model = body.model ?? "";
+  if (typeof model !== "string" || (model && !RUN_MODEL.test(model)))
+    throw new AppError("invalid_model");
   return transaction(env, () => {
     row(env, id);
     exec(
       env,
-      "UPDATE tasks SET cost_usd=round(cost_usd+?,4), turns=turns+?, attempts=attempts+1, updated_at=? WHERE id=?",
+      "UPDATE tasks SET cost_usd=round(cost_usd+?,4), turns=turns+?, attempts=attempts+1, run_model=CASE WHEN ?<>'' THEN ? ELSE run_model END, updated_at=? WHERE id=?",
       cost,
       turns,
+      model,
+      model,
       now(),
       id,
     );
-    event(env, id, actor, "run", `cost=$${cost} turns=${turns}`);
+    event(env, id, actor, "run", `cost=$${cost} turns=${turns}${model ? ` model=${model}` : ""}`);
     return getTask(env, id);
   });
 }
