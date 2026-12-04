@@ -17,8 +17,14 @@ import {
   type SystemStatus,
   type WorkerLog,
 } from "../shared/types";
+import "@fontsource/ibm-plex-sans/400.css";
+import "@fontsource/ibm-plex-sans/500.css";
+import "@fontsource/ibm-plex-sans/600.css";
+import "@fontsource/ibm-plex-sans/700.css";
+import "@fontsource/jetbrains-mono/400.css";
+import "@fontsource/jetbrains-mono/500.css";
 import "./style.css";
-import logo from "../../build/icon.svg";
+import logo from "./logo-mark.svg";
 
 declare global {
   interface Window {
@@ -130,7 +136,7 @@ function App() {
           <span>
             Agent
             <br />
-            Headquarters
+            <em>Headquarters</em>
           </span>
         </div>
         {TABS.map((t) => (
