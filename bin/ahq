@@ -1,0 +1,234 @@
+#!/bin/bash
+# ahq: thao tác bảng task trên agent-hq-board cho planner và worker (agent-hq).
+HQ="$(cd "$(dirname "$0")/.." && pwd)"
+source "$HQ/lib/common.sh"
+
+usage() {
+cat <<'EOF'
+ahq projects                            Liệt kê dự án (projects.conf)
+ahq sync-projects                       Đẩy danh sách dự án lên board
+ahq plan [--project P]                  In đường dẫn file kế hoạch của dự án (tạo nếu chưa có)
+ahq list [--all] [STATUS]               Task đang mở của dự án hiện tại (--all: mọi dự án)
+ahq show ID                             Chi tiết task (ID: 12 hoặc T-12)
+ahq add --name "..." --spec "..." [--project P] [--epic epic/x] [--area "..."]
+       [--blocked-by ID,ID] [--model haiku|sonnet|opus] [--effort low|medium|high|max]
+       [--autonomy Auto|"Ask first"] [--status Backlog|Waiting|Ready]
+                                       Tạo task. Có --blocked-by thì mặc định Waiting, không thì Ready
+ahq update ID [--name|--spec|--area|--epic|--blocked-by|--model|--effort|--autonomy|--status ...]
+ahq status ID STATUS                    Đổi trạng thái
+ahq ask ID "câu hỏi"                    (worker) Ghi câu hỏi, chuyển Needs approval
+ahq answer ID "trả lời" [--model m] [--effort e]
+                                       (planner) Trả lời, chuyển Resume; có thể nâng model/effort
+ahq escalate ID "tin nhắn"              (planner) Báo người dùng qua Telegram
+ahq review ID PR_URL                    (worker) Ghi PR, chuyển Review
+ahq merge ID                            (planner) Merge PR vào epic/*, dọn worktree, chuyển Done
+ahq reject ID "góp ý"                   (planner) Trả về worker sửa tiếp
+ahq fail ID "lý do"                     Chuyển Failed
+ahq cancel ID                           Hủy task
+ahq epic NAME [--project P]             Tạo nhánh epic/NAME từ nhánh chính trên origin
+ahq import-notion --db LINK [--project P] [--people-prop Assignee --person-email you@x.com]
+       [--spec-prop Description]       Kéo task từ database Notion của team vào Backlog
+ahq notify "tin nhắn"                   Gửi Telegram
+ahq open                                In địa chỉ web của board
+
+Dự án hiện tại = biến AHQ_PROJECT, hoặc dự án duy nhất trong projects.conf.
+STATUS: Backlog, Waiting, Ready, In progress, Needs approval, Resume, Review, Done, Failed, Cancelled
+EOF
+}
+
+# Dự án mặc định: AHQ_PROJECT, hoặc dự án duy nhất
+current_project() {
+  if [ -n "$AHQ_PROJECT" ]; then printf '%s' "$AHQ_PROJECT"; return; fi
+  [ "$(project_names | grep -c .)" -eq 1 ] && project_names | head -n1
+}
+require_project() { # require_project [TÊN]
+  local p="${1:-$(current_project)}"
+  [ -n "$p" ] || die "Có nhiều dự án: cần --project hoặc đặt AHQ_PROJECT ($(project_names | tr '\n' ' '))"
+  load_project "$p"
+}
+
+print_rows() { # stdin: JSON array các task
+  jq -r '.[] | [
+      .key, .status, (if .project == "" then "-" else .project end), .epic, .name,
+      (if .deps_done then "" else (.blocked_by | map("T-" + tostring) | join(",")) end)
+    ] | @tsv' \
+  | awk -F'\t' '{printf "%-7s %-15s %-10s %-22s %s", $1, $2, $3, $4, $5; if ($6!="") printf "  (chờ: %s)", $6; printf "\n"}'
+}
+
+# Đọc cờ cho add/update
+parse_fields() {
+  PROPS=""; STATUS_OPT=""; BLOCKED=""; PROJ_OPT=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --name)     PROPS="$PROPS"$'\n'"$(kv name "$2")"; shift 2 ;;
+      --spec)     PROPS="$PROPS"$'\n'"$(kv spec "$2")"; shift 2 ;;
+      --epic)     PROPS="$PROPS"$'\n'"$(kv epic "$2")"; shift 2 ;;
+      --area)     PROPS="$PROPS"$'\n'"$(kv area "$2")"; shift 2 ;;
+      --model)    PROPS="$PROPS"$'\n'"$(kv model "$2")"; shift 2 ;;
+      --effort)   PROPS="$PROPS"$'\n'"$(kv effort "$2")"; shift 2 ;;
+      --autonomy) PROPS="$PROPS"$'\n'"$(kv autonomy "$2")"; shift 2 ;;
+      --status)   STATUS_OPT="$2"; shift 2 ;;
+      --project)  load_project "$2"; PROJ_OPT="$PROJECT"; shift 2 ;;
+      --blocked-by)
+        ids=""
+        for x in $(printf '%s' "$2" | tr ',' ' '); do ids="$ids,$(norm_id "$x")"; done
+        BLOCKED="${ids#,}"
+        PROPS="$PROPS"$'\n'"$(kv blocked_by "$BLOCKED")"; shift 2 ;;
+      *) die "Tham số không rõ: $1" ;;
+    esac
+  done
+}
+props_json() { printf '%s\n' "$PROPS" | sed '/^$/d' | jq -sc 'add // {}'; }
+
+cmd="$1"; [ $# -gt 0 ] && shift
+case "$cmd" in
+  projects)
+    projects_list | awk -F'|' '{printf "%-12s %-40s nhánh=%-10s test=%s\n", $1, $2, $3, $4}' ;;
+
+  sync-projects)
+    names=$(project_names | jq -R . | jq -sc '{names: .}')
+    api PUT projects "$names" | jq -r 'join(" ")' ;;
+
+  plan)
+    if [ "$1" = "--project" ]; then require_project "$2"; else require_project ""; fi
+    f="$HQ/plans/$PROJECT.md"
+    if [ ! -f "$f" ]; then
+      mkdir -p "$HQ/plans"
+      { echo "# Kế hoạch: $PROJECT"; echo; echo "Repo: $REPO_DIR | nhánh chính: $BASE_BRANCH | test: ${TEST_CMD:-?}"; echo; cat "$HQ/templates/plan.md"; } > "$f"
+    fi
+    echo "$f" ;;
+
+  list)
+    filter="$(current_project)"
+    if [ "$1" = "--all" ]; then filter=""; shift; fi
+    if [ -n "$1" ]; then q="status=$(uri "$1")"; else q="open=1"; fi
+    [ -n "$filter" ] && q="$q&project=$(uri "$filter")"
+    out=$(api GET "tasks?$q") || exit 1
+    printf '%s' "$out" | print_rows ;;
+
+  show)
+    [ -n "$1" ] || die "Cần ID"
+    task=$(get_task "$1") || exit 1
+    for f in key name project status epic area blocked_by model effort autonomy question answer branch pr session_id attempts cost_usd turns escalated source_url; do
+      printf '%-11s %s\n' "$f:" "$(printf '%s' "$task" | prop "$f")"
+    done
+    echo "spec:"; printf '%s' "$task" | prop spec; echo ;;
+
+  add)
+    parse_fields "$@"
+    [ -n "$PROJ_OPT" ] || { require_project ""; PROJ_OPT="$PROJECT"; }
+    PROPS="$PROPS"$'\n'"$(kv project "$PROJ_OPT")"
+    st="$STATUS_OPT"
+    [ -n "$st" ] || { [ -n "$BLOCKED" ] && st="Waiting" || st="Ready"; }
+    PROPS="$PROPS"$'\n'"$(kv status "$st")"
+    res=$(api POST tasks "$(props_json)") || exit 1
+    echo "$(printf '%s' "$res" | prop key) project=$PROJ_OPT status=$st" ;;
+
+  update)
+    id="$1"; shift
+    parse_fields "$@"
+    [ -n "$PROJ_OPT" ] && PROPS="$PROPS"$'\n'"$(kv project "$PROJ_OPT")"
+    [ -n "$STATUS_OPT" ] && PROPS="$PROPS"$'\n'"$(kv status "$STATUS_OPT")"
+    update_task "$id" "$(props_json)" && echo "Đã cập nhật $(task_key "$id")" ;;
+
+  status)
+    [ -n "$2" ] || die "Dùng: ahq status ID STATUS"
+    set_status "$1" "$2" && echo "$(task_key "$1") -> $2" ;;
+
+  ask)
+    proj=$(get_task "$1" | prop project)
+    update_task "$1" "$(kv question "$2")" "$(kv status "Needs approval")" "$(kvb escalated false)" \
+      && echo "Đã ghi câu hỏi cho $(task_key "$1"). Hãy nhắn câu hỏi cho session 'planner-${proj:-$AHQ_PROJECT}' rồi kết thúc." ;;
+
+  answer)
+    id="$1"; ans="$2"; shift 2
+    PROPS="$(kv answer "$ans")"$'\n'"$(kv status Resume)"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --model)  PROPS="$PROPS"$'\n'"$(kv model "$2")"; shift 2 ;;
+        --effort) PROPS="$PROPS"$'\n'"$(kv effort "$2")"; shift 2 ;;
+        *) die "Tham số không rõ: $1" ;;
+      esac
+    done
+    update_task "$id" "$(props_json)" && echo "$(task_key "$id") -> Resume" ;;
+
+  escalate)
+    id="$1"; msg="$2"
+    task=$(get_task "$id") || exit 1
+    name=$(printf '%s' "$task" | prop name)
+    proj=$(printf '%s' "$task" | prop project)
+    q=$(printf '%s' "$task" | prop question)
+    notify "❓ [$proj] $(task_key "$id") $name
+$msg
+
+Câu hỏi của worker: $q
+
+Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$proj, hoặc: ahq answer $(task_key "$id") \"...\""
+    update_task "$id" "$(kvb escalated true)" && echo "Đã báo người dùng." ;;
+
+  review)
+    [ -n "$2" ] || die "Dùng: ahq review ID PR_URL"
+    update_task "$1" "$(kv pr "$2")" "$(kv status Review)" && echo "$(task_key "$1") -> Review" ;;
+
+  merge)
+    id="$1"
+    task=$(get_task "$id") || exit 1
+    pr=$(printf '%s' "$task" | prop pr)
+    [ -n "$pr" ] || die "Task chưa có PR"
+    require_project "$(printf '%s' "$task" | prop project)"
+    base=$(cd "$REPO_DIR" && gh pr view "$pr" --json baseRefName -q .baseRefName) || die "Không đọc được PR"
+    case "$base" in
+      epic/*) ;;
+      *) die "PR nhắm vào '$base'. ahq merge chỉ merge vào epic/*; PR vào nhánh chính do người dùng merge." ;;
+    esac
+    key=$(task_key "$id")
+    [ -d "$HQ/worktrees/$key" ] && git -C "$REPO_DIR" worktree remove --force "$HQ/worktrees/$key" 2>/dev/null
+    (cd "$REPO_DIR" && gh pr merge "$pr" --squash --delete-branch) || die "Merge thất bại (conflict hoặc CI). Dùng ahq reject để worker rebase."
+    set_status "$id" Done && echo "$key đã merge vào $base -> Done" ;;
+
+  reject)
+    update_task "$1" "$(kv answer "Planner yêu cầu sửa: $2")" "$(kv status Resume)" && echo "$(task_key "$1") -> Resume" ;;
+
+  fail)
+    update_task "$1" "$(kv question "$2")" "$(kv status Failed)" && echo "$(task_key "$1") -> Failed" ;;
+
+  cancel)
+    set_status "$1" Cancelled && echo "$(task_key "$1") -> Cancelled" ;;
+
+  epic)
+    [ -n "$1" ] || die "Cần tên epic"
+    name="${1#epic/}"; shift
+    if [ "$1" = "--project" ]; then require_project "$2"; else require_project ""; fi
+    git -C "$REPO_DIR" fetch -q origin "$BASE_BRANCH" || die "git fetch thất bại"
+    if git -C "$REPO_DIR" ls-remote --exit-code --heads origin "epic/$name" >/dev/null 2>&1; then
+      echo "epic/$name đã có trên origin ($PROJECT)"
+    else
+      git -C "$REPO_DIR" push -q origin "origin/$BASE_BRANCH:refs/heads/epic/$name" \
+        && echo "Đã tạo epic/$name từ $BASE_BRANCH ($PROJECT)"
+    fi ;;
+
+  import-notion)
+    PROPS=""; proj="$(current_project)"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --db)           PROPS="$PROPS"$'\n'"$(kv database "$2")"; shift 2 ;;
+        --project)      proj="$2"; shift 2 ;;
+        --people-prop)  PROPS="$PROPS"$'\n'"$(kv people_prop "$2")"; shift 2 ;;
+        --person-email) PROPS="$PROPS"$'\n'"$(kv person_email "$2")"; shift 2 ;;
+        --spec-prop)    PROPS="$PROPS"$'\n'"$(kv spec_prop "$2")"; shift 2 ;;
+        *) die "Tham số không rõ: $1" ;;
+      esac
+    done
+    [ -n "$proj" ] && PROPS="$PROPS"$'\n'"$(kv project "$proj")"
+    res=$(api POST import/notion "$(props_json)") || exit 1
+    printf '%s' "$res" | jq -r '"Import xong: \(.created) mới, \(.updated) cập nhật, \(.skipped) bỏ qua (Backlog)"' ;;
+
+  notify)
+    notify "$*" && echo "Đã gửi." ;;
+
+  open)
+    echo "${AHQ_URL:-chưa đặt AHQ_URL}" ;;
+
+  ""|-h|--help|help) usage ;;
+  *) usage; exit 1 ;;
+esac

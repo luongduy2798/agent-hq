@@ -1,0 +1,5 @@
+config.env
+projects.conf
+logs/
+worktrees/
+state/

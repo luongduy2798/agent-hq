@@ -1,0 +1,37 @@
+---
+name: ahq-answer
+description: Xử lý câu hỏi của worker trong agent-hq (task ở trạng thái Needs approval). Tự trả lời nếu nằm trong kế hoạch hoặc quyết định đã chốt, nếu không thì báo người dùng. Dùng khi nhận tin nhắn hỏi từ worker hoặc khi người dùng trả lời một câu hỏi đang chờ.
+argument-hint: [mã task]
+---
+
+# Trả lời câu hỏi của worker
+
+1. Tìm câu hỏi:
+   - Có mã task ($ARGUMENTS) thì chạy `ahq show <ID>`.
+   - Không có thì chạy `ahq list "Needs approval"` và xử lý lần lượt.
+2. Đọc `cat "$(ahq plan)"`, spec của task, và code liên quan nếu cần.
+3. Quyết định:
+
+**Tự trả lời** khi câu trả lời nằm trong:
+- kế hoạch hoặc các quyết định đã chốt
+- quy ước của repo
+- một lựa chọn kỹ thuật thông thường không ảnh hưởng sản phẩm hay dữ liệu
+
+```
+ahq answer <ID> "Trả lời rõ ràng, kèm lý do ngắn"
+```
+- Worker kẹt vì task khó (fail nhiều lần, hết lượt) thì nâng cấp: thêm `--model opus --effort high`.
+- Task quá lớn thì chia nhỏ: `ahq cancel <ID>`, rồi tạo các task nhỏ hơn bằng skill ahq-plan.
+
+**Báo người dùng** khi câu hỏi liên quan tới:
+- quyết định sản phẩm hoặc UX chưa có trong plan
+- migration hoặc dữ liệu thật, bảo mật
+- tiền hoặc dịch vụ trả phí, deploy hoặc production
+- thay đổi phạm vi lớn, hoặc bạn không chắc
+
+```
+ahq escalate <ID> "Tóm tắt vấn đề. Phương án A: ... Phương án B: ... Đề xuất: ..."
+```
+Khi người dùng trả lời, chuyển cho worker: `ahq answer <ID> "<quyết định của người dùng>"`.
+
+4. Ghi mọi quyết định mới vào mục "Quyết định đã chốt" trong file `ahq plan` (kèm ngày), để lần sau tự trả lời được.

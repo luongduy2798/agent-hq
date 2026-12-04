@@ -1,0 +1,48 @@
+#!/bin/bash
+# Chạy planner trực của một dự án, tự mở lại khi thoát.
+# Dùng: planner-loop.sh <dự án>
+HQ="$(cd "$(dirname "$0")" && pwd)"
+source "$HQ/lib/common.sh"
+load_project "$1"
+export AHQ_PROJECT="$PROJECT"
+
+# Planner làm việc trong worktree riêng (chỉ đọc, ở nhánh chính mới nhất),
+# để không đụng tới thư mục repo bạn đang code.
+PWT="$HQ/worktrees/planner-$PROJECT"
+git -C "$REPO_DIR" fetch -q origin
+if [ ! -d "$PWT" ]; then
+  git -C "$REPO_DIR" worktree add -q --detach "$PWT" "origin/$BASE_BRANCH" || { echo "Không tạo được worktree planner"; sleep 60; exit 1; }
+fi
+cd "$PWT" || exit 1
+PLAN=$(ahq plan)
+SIDF="$HQ/state/planner-$PROJECT.sid"
+
+SYS="Bạn là planner trực của dự án $PROJECT (session tên planner-$PROJECT), thuộc hệ thống agent-hq.
+- Thư mục hiện tại là worktree chỉ đọc của $BASE_BRANCH. Không sửa code ở đây: code do worker làm. Lấy code mới nhất: git fetch -q origin && git checkout -q --detach origin/$BASE_BRANCH
+- Kế hoạch và quyết định đã chốt: $PLAN. Đọc khi bắt đầu, cập nhật sau mỗi quyết định.
+- Quản lý task bằng lệnh ahq (ahq help). Skill: ahq-plan (lập kế hoạch), ahq-answer (câu hỏi của worker), ahq-review (review và merge PR), ahq-status (tình hình).
+- Tin nhắn từ worker: câu hỏi thì dùng ahq-answer, báo xong PR thì dùng ahq-review.
+- Người dùng thường đọc trên điện thoại: trả lời ngắn, nêu việc cần họ quyết định trước."
+
+while true; do
+  if [ -s "$SIDF" ]; then
+    SESSION="--resume $(cat "$SIDF")"
+  else
+    NEW=$(uuidgen | tr 'A-Z' 'a-z'); echo "$NEW" > "$SIDF"
+    SESSION="--session-id $NEW"
+  fi
+  START=$(date +%s)
+  # shellcheck disable=SC2086
+  claude $SESSION --name "planner-$PROJECT" --model "$PLANNER_MODEL" --permission-mode auto \
+    --settings "$HQ/state/planner-settings.json" --add-dir "$HQ" \
+    --append-system-prompt "$SYS"
+  # Thoát ngay khi đang resume -> session cũ hỏng hoặc không còn: lần sau tạo mới
+  if [ $(( $(date +%s) - START )) -lt 15 ] && [ "${SESSION%% *}" = "--resume" ]; then
+    echo "Không mở lại được session cũ, lần sau sẽ tạo session mới."
+    rm -f "$SIDF"
+  fi
+  echo
+  echo "Planner $PROJECT đã thoát. Mở lại sau 10 giây (Ctrl+C để dừng hẳn)."
+  echo "Muốn bắt đầu hội thoại mới (kế hoạch vẫn giữ trong $PLAN): rm $SIDF"
+  sleep 10
+done
