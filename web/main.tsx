@@ -737,7 +737,7 @@ function DispatcherStatus({ state }: { state: DispatcherState | null }) {
     `Dispatcher trên máy Mac nhận task Ready/Resume theo lịch mỗi ${state.interval} giây.`,
     state.paused
       ? "Đang tạm dừng trên máy Mac (Stop): không giao task mới cho tới khi bấm Start trong app."
-      : "Task kéo trên web sẽ chạy ở lượt tới; trong app Mac có nút chạy ngay.",
+      : "Số đếm là thời gian tới lượt chạy tiếp. Task kéo trên web sẽ chạy ở lượt đó; trong app Mac có nút chạy ngay.",
     ...(late
       ? ["Đã quá giờ mà chưa thấy lượt mới: máy Mac có thể đang tắt, ngủ, hoặc dispatcher đã dừng."]
       : []),
@@ -755,7 +755,7 @@ function DispatcherStatus({ state }: { state: DispatcherState | null }) {
         } as React.CSSProperties
       }
     >
-      <span className="dispatcher-label">Lượt tới</span>
+      <span className="dispatcher-label">Dispatcher</span>
       <span className="dispatcher-count">{text}</span>
     </span>
   );
