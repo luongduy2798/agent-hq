@@ -2,14 +2,31 @@
 # Dispatcher: launchd chạy mỗi DISPATCH_INTERVAL giây. Không dùng model AI.
 #  1. Mở khóa task Waiting khi các task phụ thuộc đã Done
 #  2. Báo Telegram nếu câu hỏi chờ quá lâu chưa ai xử lý
-#  3. Chạy worker cho task Resume rồi Ready (tối đa MAX_WORKERS)
+#  3. Chạy worker cho task Resume rồi Ready (tối đa MAX_WORKERS, chia lượt giữa các dự án)
 #  4. Dọn worktree (và nhánh task đã ghép vào epic) của task Done/Cancelled
 #  5. Xóa log cũ;  6. mỗi 30 phút dọn epic đã merge (ahq cleanup --all)
-# Được gọi bởi launchd và bởi kick (ngay khi task đổi trạng thái).
+# Được gọi bởi launchd (tham số "schedule"), bởi kick khi task đổi trạng thái ("kick"),
+# bởi nút trong app ("app"), hoặc chạy tay (không tham số).
 HQ="$(cd "$(dirname "$0")" && pwd)"
 source "$HQ/lib/common.sh"
 [ -n "$AHQ_URL" ] || { log "Chưa có AHQ_URL"; exit 0; }
 export AHQ_ACTOR=dispatcher
+
+# Ghi lại lượt này: state/dispatch.json cho app, và báo board để dashboard đếm ngược tới lượt sau.
+TRIGGER="${1:-manual}"
+case "$TRIGGER" in schedule|kick|app|manual) ;; *) TRIGGER=manual ;; esac
+INTERVAL="${DISPATCH_INTERVAL:-120}"
+NOW=$(date +%s)
+PAUSED=false; [ -f "$HQ/state/paused" ] && PAUSED=true
+LAST_SCHEDULED=$(jq -r '.last_scheduled // 0' "$HQ/state/dispatch.json" 2>/dev/null || echo 0)
+[ "$TRIGGER" = schedule ] && LAST_SCHEDULED=$NOW
+jq -nc --arg t "$TRIGGER" --argjson at "$NOW" --argjson ls "${LAST_SCHEDULED:-0}" --argjson i "$INTERVAL" --argjson p "$PAUSED" \
+  '{trigger: $t, at: $at, last_scheduled: $ls, interval: $i, paused: $p}' > "$HQ/state/dispatch.json.tmp" \
+  && mv "$HQ/state/dispatch.json.tmp" "$HQ/state/dispatch.json"
+( api POST dispatcher/runs "$(jq -nc --arg t "$TRIGGER" --argjson i "$INTERVAL" --argjson p "$PAUSED" \
+    '{trigger: $t, interval: $i, paused: $p}')" >/dev/null 2>&1 & )
+# Đang tạm dừng (stop.sh): không giao task, không mở lại phiên tmux. start.sh bỏ tạm dừng.
+$PAUSED && exit 0
 
 LOCK="$HQ/state/dispatch.lock"
 AGAIN="$HQ/state/dispatch.again"
@@ -56,10 +73,23 @@ launch() { # launch ID MODE TRẠNG_THÁI_HIỆN_TẠI
   log "$key bắt đầu ($mode)"
 }
 
+# fair_order: xếp task chia lượt giữa các dự án (MAX_WORKERS là tổng cho mọi dự án).
+# Thứ hạng = số worker dự án đó đang chạy + thứ tự của task trong dự án, nên mỗi dự án lần lượt
+# được một chỗ và dự án đang chạy ít được ưu tiên, thay vì dự án nhiều task chiếm hết.
+fair_order() {
+  local busy
+  busy=$(query_status "In progress" | jq -c 'group_by(.project) | map({key: .[0].project, value: length}) | from_entries' 2>/dev/null)
+  [ -n "$busy" ] || busy='{}'
+  jq -c --argjson busy "$busy" '
+    group_by(.project)
+    | map(sort_by(.id) | to_entries | map(.value + {_rank: (.key + ($busy[.value.project] // 0))}))
+    | add // [] | sort_by(._rank, .id) | .[] | del(._rank)'
+}
+
 for st in Resume Ready; do
   slots=$(( ${MAX_WORKERS:-3} - $(running) ))
   [ "$slots" -le 0 ] && break
-  query_status "$st" | jq -c '.[]' | while IFS= read -r page; do
+  query_status "$st" | fair_order | while IFS= read -r page; do
     [ "$(( ${MAX_WORKERS:-3} - $(running) ))" -le 0 ] && break
     id=$(printf '%s' "$page" | jq -r '.id')
     if [ "$st" = "Ready" ] && ! deps_done "$page"; then

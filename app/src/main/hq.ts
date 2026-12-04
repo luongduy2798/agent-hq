@@ -14,6 +14,7 @@ import {
   type ActionResult,
   type AppState,
   CONFIG_FIELDS,
+  type DispatcherInfo,
   type EpicDiff,
   type EpicInfo,
   type Project,
@@ -284,21 +285,40 @@ export async function systemStatus(): Promise<SystemStatus> {
     plannerWindows: planner ?? [],
     workerWindows,
     log,
+    paused: existsSync(join(hq, "state/paused")),
   };
 }
 
-const SCRIPTS: Record<Action, { file: string; timeout: number }> = {
+const SCRIPTS: Record<Action, { file: string; timeout: number; args?: string[] }> = {
   start: { file: "start.sh", timeout: 30000 },
   stop: { file: "stop.sh", timeout: 30000 },
-  dispatch: { file: "dispatcher.sh", timeout: 120000 },
+  // "app": dispatcher ghi lại lượt này là do người dùng bấm trong app
+  dispatch: { file: "dispatcher.sh", timeout: 120000, args: ["app"] },
   install: { file: "install.sh", timeout: 300000 },
 };
 export function runAction(action: Action) {
   const script = SCRIPTS[action];
   if (!script) throw new Error("Không rõ thao tác");
-  return run("/bin/bash", [join(hqDir(), script.file)], {
+  return run("/bin/bash", [join(hqDir(), script.file), ...(script.args ?? [])], {
     timeout: script.timeout,
   });
+}
+
+// ---------- Dispatcher ----------
+export function dispatcherInfo(): DispatcherInfo | null {
+  try {
+    const raw = JSON.parse(readFileSync(join(hqDir(), "state/dispatch.json"), "utf8"));
+    return {
+      trigger: String(raw.trigger ?? ""),
+      at: Number(raw.at) || 0,
+      lastScheduled: Number(raw.last_scheduled) || 0,
+      interval: Number(raw.interval) || 120,
+      running: existsSync(join(hqDir(), "state/dispatch.lock")),
+      paused: existsSync(join(hqDir(), "state/paused")),
+    };
+  } catch {
+    return null; // dispatcher chưa chạy lần nào với bản mới
+  }
 }
 
 // ---------- Worker logs ----------
@@ -330,6 +350,15 @@ function projectFor(name: string) {
   if (!project) throw new Error(`Không có dự án ${name} trong projects.conf`);
   return { ...project, repo: project.path.replace(/^~(?=\/|$)/, homedir()) };
 }
+/** plans/<dự án>.md (ahq plan tạo từ mẫu nếu chưa có). */
+export async function planFile(projectName: string) {
+  projectFor(projectName);
+  const file = join(hqDir(), "plans", `${projectName}.md`);
+  if (!existsSync(file)) await run("/bin/bash", [join(hqDir(), "bin/ahq"), "plan", "--project", projectName]);
+  if (!existsSync(file)) throw new Error(`Chưa có ${file}`);
+  return file;
+}
+
 function epicName(epic: string) {
   const name = epic.replace(/^epic\//, "");
   if (!NAME.test(name)) throw new Error("Tên epic không hợp lệ");

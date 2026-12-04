@@ -10,6 +10,8 @@ Hệ thống agent chạy tự động trên Mac, dùng được cho nhiều d�
 | **Board** ([agent-hq-board](https://github.com/luongduy2798/agent-hq-board)) | Service riêng (SQLite + web kanban), chạy trên Ubuntu hoặc local. Lưu trạng thái, phụ thuộc, câu hỏi, PR, chi phí. | Không dùng model |
 | **Bạn** | Giao mục tiêu, trả lời câu hỏi planner không tự quyết được, kiểm tra epic khi dev xong rồi tạo PR vào nhánh chính | |
 
+Mỗi dự án có planner riêng (một cửa sổ tmux, session Claude, file kế hoạch `plans/<dự án>.md`). Board, dispatcher và giới hạn `MAX_WORKERS` dùng chung: dispatcher chia lượt giữa các dự án, dự án đang chạy ít worker được ưu tiên, nên một dự án nhiều task không chiếm hết chỗ.
+
 ```
 Bạn ──/ahq-plan──▶ Planner ──ahq add──▶ Board (Ready / Waiting)
                        ▲                        │ dispatcher (launchd)
@@ -60,7 +62,7 @@ Cài tay:
 | Thêm task vào epic đang làm | `/ahq-plan` như thường: planner thêm vào epic chưa merge. Epic đã có PR thì chạy lại `ahq pr <tên>` để cập nhật PR |
 | Thêm dự án | Thêm dòng vào `projects.conf`, rồi `./install.sh` |
 | Planner hội thoại mới | `rm state/planner-<dự án>.sid`, thoát planner (nó tự mở lại). Kế hoạch vẫn giữ |
-| Dừng / chạy lại | `./stop.sh` / `./start.sh` |
+| Tạm dừng / chạy lại | `./stop.sh` (dispatcher ngừng giao task, đóng planner và worker, task dở về Resume) / `./start.sh`. Khi tạm dừng, đăng nhập lại Mac cũng không tự chạy |
 | Gỡ | `./uninstall.sh` |
 
 Trong tmux: **Ctrl+B rồi D** để thoát xem (vẫn chạy). **Ctrl+B rồi số** để chuyển cửa sổ.
@@ -69,9 +71,10 @@ Từ điện thoại: SSH vào Mac (ví dụ qua Tailscale, bằng app Termius) 
 ## App Mac (Agent HQ)
 App Electron trong [app/](app) gom mọi thứ vào một cửa sổ:
 - **Board:** nhúng board web (đăng nhập một lần, app nhớ phiên).
-- **Planner:** terminal vào từng cửa sổ planner.
-- **Workers:** log từng task, terminal vào worker đang chạy.
-- **Hệ thống:** trạng thái tmux/launchd/board, các nút Start, Stop, Chạy dispatcher, Cài lại.
+- **Planner:** chọn dự án (chấm xanh = planner đang chạy), xem repo, nhánh chính, mở file kế hoạch, terminal vào planner; mở planner nếu chưa chạy.
+- **Workers:** lọc theo dự án, log từng task (nhóm theo dự án, kèm model/effort), terminal vào worker đang chạy.
+- **Hệ thống:** một trạng thái tổng (Đang chạy / Đã tạm dừng / Chưa chạy đủ) kèm đúng nút cần bấm (Dừng hoặc Start), lượt dispatcher tới, chi tiết tmux/launchd/board, nút Cài lại.
+- **Board:** thanh trên có đếm ngược tới lượt dispatcher và nút **Chạy dispatcher ngay**: task kéo sang Ready trên web chạy luôn, không phải đợi lượt 2 phút. Dashboard web cũng hiện "Lượt tới" (đưa chuột vào để xem các lượt gần đây), vì dispatcher báo mỗi lượt chạy lên board.
 - **Cài đặt:** sửa `config.env` và `projects.conf`.
 
 Đóng cửa sổ thì app vẫn nằm trên thanh menu (chữ **AHQ**, kèm số câu hỏi đang chờ). App báo bằng thông báo macOS khi có task cần trả lời hoặc bị lỗi.

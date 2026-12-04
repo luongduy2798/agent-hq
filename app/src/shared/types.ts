@@ -77,6 +77,8 @@ export interface SystemStatus {
   plannerWindows: string[];
   workerWindows: string[];
   log: string;
+  /** Stopped with stop.sh (state/paused): the dispatcher hands out no tasks until Start. */
+  paused: boolean;
 }
 
 export interface BoardSummary {
@@ -86,6 +88,19 @@ export interface BoardSummary {
   failed: { key: string; name: string }[];
   running: number;
   review: number;
+}
+
+/** Last dispatcher run as written by dispatcher.sh to state/dispatch.json (times in seconds). */
+export interface DispatcherInfo {
+  trigger: string;
+  at: number;
+  /** Last run started by launchd; the next one is due interval seconds later. */
+  lastScheduled: number;
+  interval: number;
+  /** A run holds the lock right now. */
+  running: boolean;
+  /** Stopped with stop.sh: runs exit without handing out tasks. */
+  paused: boolean;
 }
 
 export interface WorkerLog {
@@ -147,6 +162,9 @@ export interface AgentHQApi {
   pickRepo(): Promise<string | null>;
   status(): Promise<SystemStatus>;
   run(action: Action): Promise<ActionResult>;
+  dispatcher(): Promise<DispatcherInfo | null>;
+  /** Opens plans/<project>.md in the default editor. */
+  openPlan(project: string): Promise<ActionResult>;
   workerLogs(): Promise<WorkerLog[]>;
   readLog(key: string): Promise<string>;
   boardSummary(): Promise<BoardSummary | null>;

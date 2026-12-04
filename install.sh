@@ -64,7 +64,7 @@ cat > "$LA/com.agenthq.dispatcher.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>com.agenthq.dispatcher</string>
-  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$HQ/dispatcher.sh</string></array>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$HQ/dispatcher.sh</string><string>schedule</string></array>
   <key>StartInterval</key><integer>${DISPATCH_INTERVAL:-120}</integer>
   <key>RunAtLoad</key><true/>
   <key>AbandonProcessGroup</key><true/>
@@ -77,7 +77,7 @@ cat > "$LA/com.agenthq.start.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>com.agenthq.start</string>
-  <key>ProgramArguments</key><array><string>/bin/bash</string><string>-c</string><string>sleep 20; "$HQ/start.sh"</string></array>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>-c</string><string>sleep 20; "$HQ/start.sh" login</string></array>
   <key>RunAtLoad</key><true/>
   <key>AbandonProcessGroup</key><true/>
   <key>StandardOutPath</key><string>$HQ/logs/launchd-start.log</string>

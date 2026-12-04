@@ -9,6 +9,7 @@ import {
   type AppState,
   type BoardSummary,
   CONFIG_FIELDS,
+  type DispatcherInfo,
   type EpicDiff,
   type EpicInfo,
   type Project,
@@ -96,12 +97,89 @@ function App() {
       </nav>
       <main className="content">
         {tab === "board" && <BoardTab state={state} />}
-        {tab === "epics" && <EpicsTab />}
-        {tab === "planner" && <PlannerTab onSystem={() => setTab("system")} />}
-        {tab === "workers" && <WorkersTab />}
+        {tab === "epics" && <EpicsTab state={state} />}
+        {tab === "planner" && <PlannerTab state={state} />}
+        {tab === "workers" && <WorkersTab state={state} />}
         {tab === "system" && <SystemTab />}
         {tab === "settings" && <SettingsTab state={state} setState={setState} />}
       </main>
+    </div>
+  );
+}
+
+const TRIGGER_LABEL: Record<string, string> = {
+  schedule: "theo lịch",
+  kick: "task đổi trạng thái",
+  app: "bấm trong app",
+  manual: "chạy tay",
+};
+
+/** Đếm ngược tới lượt dispatcher theo lịch, kèm nút chạy ngay (task kéo trên web chạy luôn). */
+function DispatcherControl({ onRan }: { onRan?: () => void }) {
+  const [info, setInfo] = useState<DispatcherInfo | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const load = useCallback(() => {
+    api.dispatcher().then(setInfo).catch(() => undefined);
+  }, []);
+  useInterval(load, 3000);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const runNow = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.run("dispatch");
+      if (result.code !== 0) setError(result.output.split("\n").slice(-2).join(" ") || `exit ${result.code}`);
+      else {
+        api.boardReload(); // để thấy ngay task vừa được nhận
+        onRan?.();
+      }
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+      load();
+    }
+  };
+
+  let text = "chưa có dữ liệu";
+  let tone = "";
+  if (info?.paused) {
+    text = "đã tạm dừng";
+    tone = "warn";
+  } else if (busy || info?.running) {
+    text = "đang chạy…";
+    tone = "run";
+  } else if (info?.lastScheduled) {
+    const left = (info.lastScheduled + info.interval) * 1000 - now;
+    if (-left > info.interval * 1000 + 60000) {
+      text = `trễ ${Math.round(-left / 60000)} phút`;
+      tone = "warn";
+    } else if (left <= 0) text = "sắp chạy";
+    else {
+      const sec = Math.ceil(left / 1000);
+      text = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+    }
+  }
+  const last = info?.at
+    ? `Lượt gần nhất ${new Date(info.at * 1000).toLocaleTimeString("vi-VN", { hour12: false })} (${TRIGGER_LABEL[info.trigger] ?? info.trigger}).`
+    : "";
+  const title = info?.paused
+    ? "Hệ thống đang tạm dừng: bấm Start ở tab Hệ thống để chạy lại."
+    : `Dispatcher nhận task Ready/Resume theo lịch mỗi ${info?.interval ?? 120} giây. ${last}`;
+  return (
+    <div className="dispatcher-control" title={title}>
+      <span className="muted">Lượt dispatcher tới</span>
+      <span className={`dispatcher-count ${tone}`}>{text}</span>
+      <button disabled={busy || !!info?.running || !!info?.paused} onClick={runNow}>
+        Chạy dispatcher ngay
+      </button>
+      {error && <span className="warn small">{error}</span>}
     </div>
   );
 }
@@ -151,6 +229,7 @@ function BoardTab({ state }: { state: AppState }) {
         <h1>Board</h1>
         <span className="muted">{state.config.AHQ_URL}</span>
         <div className="grow" />
+        <DispatcherControl />
         <button onClick={() => api.boardReload()}>Tải lại</button>
         <button onClick={() => api.boardOpenExternal()}>Mở trong trình duyệt</button>
       </header>
@@ -214,8 +293,9 @@ function DiffView({ text }: { text: string }) {
   );
 }
 
-function EpicsTab() {
+function EpicsTab({ state }: { state: AppState }) {
   const [epics, setEpics] = useState<EpicInfo[] | null>(null);
+  const [filter, setFilter] = useState(() => localStorage.getItem("ahq-epic-project") || "");
   const [error, setError] = useState("");
   const [selected, setSelected] = useState("");
   const [diff, setDiff] = useState<EpicDiff | null>(null);
@@ -234,7 +314,13 @@ function EpicsTab() {
       .catch((e) => setError(message(e)));
   }, 15000);
 
-  const current = epics?.find((e) => `${e.project}/${e.epic}` === selected);
+  const shownEpics = epics?.filter((e) => !filter || e.project === filter);
+  // Epic đang chọn bị lọc mất thì chọn epic đầu tiên còn hiện
+  useEffect(() => {
+    if (shownEpics && !shownEpics.some((e) => `${e.project}/${e.epic}` === selected))
+      setSelected(shownEpics[0] ? `${shownEpics[0].project}/${shownEpics[0].epic}` : "");
+  }, [filter, epics]);
+  const current = shownEpics?.find((e) => `${e.project}/${e.epic}` === selected);
   const loadDiff = useCallback(() => {
     if (!current || current.cleaned) return;
     api
@@ -322,9 +408,30 @@ function EpicsTab() {
         <header className="toolbar drag">
           <h1>Epic</h1>
         </header>
+        <div className="filter-bar">
+          <ProjectSelect
+            value={filter}
+            onChange={(p) => {
+              setFilter(p);
+              localStorage.setItem("ahq-epic-project", p);
+            }}
+            projects={state.projects.map((p) => p.name)}
+            allLabel="Tất cả dự án"
+            note={(p) => {
+              const n = (epics ?? []).filter((e) => (!p || e.project === p) && e.open > 0).length;
+              return n ? `${n} epic đang làm` : "";
+            }}
+          />
+        </div>
         {error && <div className="notice bad small">{error}</div>}
-        {epics?.length === 0 && <div className="empty small">Chưa có epic nào.</div>}
-        {(epics ?? []).map((e) => {
+        {shownEpics?.length === 0 && <div className="empty small">Chưa có epic nào{filter ? ` của ${filter}` : ""}.</div>}
+        {groupByProject(shownEpics ?? [], (e) => e.project, state.projects.map((p) => p.name)).map(([project, items]) => (
+          <div key={project}>
+            <div className="group-head">
+              <ProjectTag name={project} />
+              <span className="muted small">{items.length} epic</span>
+            </div>
+            {items.map((e) => {
           const id = `${e.project}/${e.epic}`;
           const state = e.open > 0 ? "đang làm" : e.files > 0 ? "dev xong" : e.cleaned ? "đã dọn" : "đã merge hết";
           return (
@@ -337,19 +444,22 @@ function EpicsTab() {
                 <span style={{ width: `${e.total ? (e.done / e.total) * 100 : 0}%` }} />
               </div>
               <div className="muted small">
-                {e.project} · {e.done}/{e.total} task{e.pr ? " · có PR" : ""}
+                {e.done}/{e.total} task{e.pr ? " · có PR" : ""}
               </div>
             </button>
           );
-        })}
+            })}
+          </div>
+        ))}
       </aside>
       <section className="detail">
         {current ? (
           <>
             <header className="toolbar drag">
               <h2>{current.epic}</h2>
+              <ProjectTag name={current.project} />
               <span className="muted">
-                {current.project} · {current.files} file khác {current.compare}
+                {current.files} file khác {current.compare}
               </span>
               <div className="grow" />
               <button disabled={busy || !current.worktree} onClick={() => act("open")}>
@@ -504,43 +614,145 @@ function Terminal({ target }: { target: PtyTarget }) {
 }
 
 // ---------- Planner ----------
-function PlannerTab({ onSystem }: { onSystem: () => void }) {
+/** Màu cố định theo tên dự án, để nhận ra dự án ở mọi tab. */
+function projectHue(name: string) {
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+function ProjectTag({ name }: { name?: string }) {
+  if (!name) return null;
+  return (
+    <span className="project-tag" style={{ "--hue": projectHue(name) } as React.CSSProperties} title={`Dự án ${name}`}>
+      {name}
+    </span>
+  );
+}
+
+/** Chọn dự án bằng select, gọn khi có nhiều dự án. allLabel: thêm lựa chọn "tất cả" (giá trị ""). */
+function ProjectSelect({
+  value,
+  onChange,
+  projects,
+  allLabel,
+  note,
+}: {
+  value: string;
+  onChange: (project: string) => void;
+  projects: string[];
+  allLabel?: string;
+  note?: (project: string) => string;
+}) {
+  const label = (p: string) => (note && note(p) ? `${p} · ${note(p)}` : p);
+  return (
+    <select className="project-select" value={value} onChange={(e) => onChange(e.target.value)} aria-label="Dự án">
+      {allLabel !== undefined && <option value="">{note && note("") ? `${allLabel} · ${note("")}` : allLabel}</option>}
+      {projects.map((p) => (
+        <option key={p} value={p}>
+          {label(p)}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function PlannerTab({ state }: { state: AppState }) {
+  const projects = state.projects;
   const [windows, setWindows] = useState<string[] | null>(null);
-  const [current, setCurrent] = useState("");
+  const [current, setCurrent] = useState(() => localStorage.getItem("ahq-planner") || "");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const refresh = useCallback(() => api.status().then((s) => setWindows(s.plannerWindows)), []);
+  useInterval(refresh, 5000);
+  // Dự án đang chọn phải có trong projects.conf; mặc định dự án đầu tiên
+  const selected = projects.some((p) => p.name === current) ? current : projects[0]?.name ?? "";
   useEffect(() => {
-    api.status().then((s) => {
-      setWindows(s.plannerWindows);
-      setCurrent((c) => (c && s.plannerWindows.includes(c) ? c : s.plannerWindows[0] ?? ""));
-    });
-  }, []);
+    if (selected) localStorage.setItem("ahq-planner", selected);
+  }, [selected]);
+  const project = projects.find((p) => p.name === selected);
+  const running = !!windows?.includes(selected);
+
+  const startPlanner = async () => {
+    setBusy(true);
+    setNotice("");
+    try {
+      const result = await api.run("start");
+      if (result.code !== 0) setNotice(result.output);
+    } catch (e) {
+      setNotice(message(e));
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
+  const openPlan = async () => {
+    try {
+      const result = await api.openPlan(selected);
+      if (result.code !== 0) setNotice(result.output);
+    } catch (e) {
+      setNotice(message(e));
+    }
+  };
+
   return (
     <div className="page full">
       <header className="toolbar drag">
         <h1>Planner</h1>
-        <div className="tabs">
-          {(windows ?? []).map((w) => (
-            <button key={w} className={w === current ? "tab active" : "tab"} onClick={() => setCurrent(w)}>
-              {w}
-            </button>
-          ))}
-        </div>
+        <span className={running ? "dot on" : "dot"} title={running ? "Planner đang chạy" : "Planner chưa chạy"} />
+        <ProjectSelect
+          value={selected}
+          onChange={setCurrent}
+          projects={projects.map((p) => p.name)}
+          note={(p) => (windows?.includes(p) ? "đang chạy" : "chưa chạy")}
+        />
       </header>
-      {windows === null ? (
+      {project && (
+        <div className="planner-info">
+          <ProjectTag name={project.name} />
+          <span className="muted">
+            {running ? "planner đang chạy" : "planner chưa chạy"} · repo <code>{project.path}</code> · nhánh chính{" "}
+            <code>{project.branch || "main"}</code> · kế hoạch <code>plans/{project.name}.md</code>
+          </span>
+          <div className="grow" />
+          <button onClick={openPlan}>Mở file kế hoạch</button>
+        </div>
+      )}
+      {notice && <div className="notice bad small">{notice}</div>}
+      {projects.length === 0 ? (
+        <div className="empty">Chưa có dự án. Vào Cài đặt để thêm dự án.</div>
+      ) : windows === null ? (
         <div className="empty">Đang tải…</div>
-      ) : windows.length === 0 ? (
+      ) : !running ? (
         <div className="empty">
-          Planner chưa chạy. <button onClick={onSystem}>Mở Hệ thống để Start</button>
+          <div className="stack">
+            <div>Planner của {selected} chưa chạy.</div>
+            <button className="primary" disabled={busy} onClick={startPlanner}>
+              {busy ? "Đang mở…" : "Mở planner"}
+            </button>
+          </div>
         </div>
       ) : (
-        <Terminal key={current} target={{ session: "planner", window: current }} />
+        <Terminal key={selected} target={{ session: "planner", window: selected }} />
       )}
     </div>
   );
 }
 
 // ---------- Workers ----------
-function WorkersTab() {
+/** Gom theo dự án, giữ thứ tự dự án trong projects.conf; mục không rõ dự án xếp cuối. */
+function groupByProject<T>(items: T[], projectOf: (item: T) => string, order: string[]) {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const key = projectOf(item);
+    groups.set(key, [...(groups.get(key) ?? []), item]);
+  }
+  const rank = (k: string) => (k ? (order.includes(k) ? order.indexOf(k) : order.length) : order.length + 1);
+  return [...groups.entries()].sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0]));
+}
+
+function WorkersTab({ state }: { state: AppState }) {
   const [logs, setLogs] = useState<WorkerLog[]>([]);
+  const [filter, setFilter] = useState(() => localStorage.getItem("ahq-workers-project") || "");
   const [selected, setSelected] = useState("");
   const [mode, setMode] = useState<"log" | "terminal">("log");
   const [text, setText] = useState("");
@@ -553,6 +765,8 @@ function WorkersTab() {
     });
   }, 5000);
 
+  const projectNames = state.projects.map((p) => p.name);
+  const shown = logs.filter((l) => !filter || l.task?.project === filter);
   const current = logs.find((l) => l.key === selected);
   useInterval(() => {
     if (!selected || mode !== "log") return;
@@ -574,8 +788,29 @@ function WorkersTab() {
         <header className="toolbar drag">
           <h1>Workers</h1>
         </header>
-        {logs.length === 0 && <div className="empty small">Chưa có worker nào chạy.</div>}
-        {logs.map((l) => (
+        <div className="filter-bar">
+          <ProjectSelect
+            value={filter}
+            onChange={(p) => {
+              setFilter(p);
+              localStorage.setItem("ahq-workers-project", p);
+            }}
+            projects={projectNames}
+            allLabel="Tất cả dự án"
+            note={(p) => {
+              const n = logs.filter((l) => l.running && (!p || l.task?.project === p)).length;
+              return n ? `${n} đang chạy` : "";
+            }}
+          />
+        </div>
+        {shown.length === 0 && <div className="empty small">Chưa có worker nào{filter ? ` của ${filter}` : ""}.</div>}
+        {groupByProject(shown, (l) => l.task?.project ?? "", projectNames).map(([project, items]) => (
+          <div key={project || "none"}>
+            <div className="group-head">
+              {project ? <ProjectTag name={project} /> : <span className="muted">Không rõ dự án</span>}
+              <span className="muted small">{items.filter((l) => l.running).length} đang chạy · {items.length} log</span>
+            </div>
+            {items.map((l) => (
           <button key={l.key} className={l.key === selected ? "row worker active" : "row worker"} onClick={() => setSelected(l.key)}>
             <div className="worker-line">
               <span className={l.running ? "dot on" : "dot"} />
@@ -588,6 +823,8 @@ function WorkersTab() {
               {new Date(l.modified).toLocaleString("vi-VN")}
             </div>
           </button>
+            ))}
+          </div>
         ))}
       </aside>
       <section className="detail">
@@ -595,6 +832,7 @@ function WorkersTab() {
           <>
             <header className="toolbar drag">
               <h2>{selected}</h2>
+              <ProjectTag name={current?.task?.project} />
               <ModelBadge model={current?.task?.model} effort={current?.task?.effort} />
               <span className="muted ellipsis">
                 {current?.running ? "đang chạy" : "đã dừng"}
@@ -631,12 +869,7 @@ function WorkersTab() {
 }
 
 // ---------- System ----------
-const ACTIONS: { id: Action; label: string; note: string }[] = [
-  { id: "start", label: "Start", note: "Mở tmux planner/workers" },
-  { id: "dispatch", label: "Chạy dispatcher", note: "Giao task Ready ngay" },
-  { id: "install", label: "Cài lại (install.sh)", note: "Kiểm tra công cụ, launchd, skills" },
-  { id: "stop", label: "Stop", note: "Dừng launchd và tmux" },
-];
+const CORE = ["Planner (tmux)", "Workers (tmux)", "Dispatcher (launchd)"];
 
 function SystemTab() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
@@ -646,12 +879,18 @@ function SystemTab() {
   useInterval(refresh, 5000);
 
   const runAction = async (action: Action) => {
-    if (action === "stop" && !confirm("Dừng dispatcher và đóng các phiên tmux (worker đang chạy sẽ dừng)?")) return;
+    if (
+      action === "stop" &&
+      !confirm(
+        "Tạm dừng hệ thống?\n\n- Dispatcher không giao task mới\n- Đóng planner và mọi worker\n- Task đang làm dở chuyển về Resume để làm tiếp khi bấm Start",
+      )
+    )
+      return;
     setBusy(action);
-    setOutput(`$ ${action}…`);
+    setOutput("");
     try {
       const result = await api.run(action);
-      setOutput(`${result.output || "(không có output)"}\n\n[exit ${result.code}]`);
+      setOutput(`${result.output || "(không có output)"}${result.code ? `\n\n[exit ${result.code}]` : ""}`);
     } catch (e) {
       setOutput(message(e));
     } finally {
@@ -660,11 +899,68 @@ function SystemTab() {
     }
   };
 
+  // Một trạng thái tổng: đã tạm dừng / đang chạy / chưa chạy đủ (thiếu planner, worker hoặc launchd)
+  const missing = (status?.services ?? []).filter((s) => CORE.includes(s.name) && !s.ok);
+  const state = !status ? "loading" : status.paused ? "paused" : missing.length ? "partial" : "running";
+  const workers = status?.workerWindows.length ?? 0;
+  const headline = {
+    loading: { icon: "…", title: "Đang kiểm tra…", text: "" },
+    running: {
+      icon: "●",
+      title: "Đang chạy",
+      text: `${workers} worker đang làm · planner: ${status?.plannerWindows.join(", ") || "-"}`,
+    },
+    paused: {
+      icon: "■",
+      title: "Đã tạm dừng",
+      text: "Dispatcher không giao task mới, planner và worker đã đóng. Bấm Start để chạy lại.",
+    },
+    partial: {
+      icon: "▲",
+      title: "Chưa chạy đủ",
+      text: `Thiếu: ${missing.map((s) => s.name).join(", ")}. Bấm Start để mở lại.`,
+    },
+  }[state];
+
   return (
     <div className="page scroll">
       <header className="toolbar drag">
         <h1>Hệ thống</h1>
       </header>
+
+      <section className={`system-state ${state}`}>
+        <div className="system-headline">
+          <span className="system-icon">{headline.icon}</span>
+          <div>
+            <div className="system-title">{headline.title}</div>
+            {headline.text && <div className="muted">{headline.text}</div>}
+          </div>
+          <div className="grow" />
+          {state === "running" ? (
+            <button className="danger" disabled={!!busy} onClick={() => runAction("stop")} title="Tạm dừng: không giao task mới, đóng planner và worker">
+              {busy === "stop" ? "Đang dừng…" : "Dừng"}
+            </button>
+          ) : (
+            state !== "loading" && (
+              <>
+                {state === "partial" && (
+                  <button className="danger" disabled={!!busy} onClick={() => runAction("stop")}>
+                    {busy === "stop" ? "Đang dừng…" : "Dừng"}
+                  </button>
+                )}
+                <button className="primary" disabled={!!busy} onClick={() => runAction("start")} title="Mở planner, worker và cho dispatcher giao task">
+                  {busy === "start" ? "Đang chạy…" : "Start"}
+                </button>
+              </>
+            )
+          )}
+        </div>
+        {state === "running" && <DispatcherControl onRan={refresh} />}
+      </section>
+
+      {output && <pre className="output">{output}</pre>}
+
+      <h2 className="section-title">Chi tiết</h2>
       <div className="cards">
         {(status?.services ?? []).map((s) => (
           <div key={s.name} className={s.ok ? "card ok" : "card bad"}>
@@ -676,14 +972,13 @@ function SystemTab() {
           </div>
         ))}
       </div>
+
       <div className="actions">
-        {ACTIONS.map((a) => (
-          <button key={a.id} disabled={!!busy} onClick={() => runAction(a.id)} title={a.note} className={a.id === "stop" ? "danger" : ""}>
-            {busy === a.id ? "Đang chạy…" : a.label}
-          </button>
-        ))}
+        <button disabled={!!busy} onClick={() => runAction("install")} title="Kiểm tra công cụ, tạo lại launchd, copy skills">
+          {busy === "install" ? "Đang cài…" : "Cài lại (install.sh)"}
+        </button>
       </div>
-      {output && <pre className="output">{output}</pre>}
+
       <h2>agent-hq.log</h2>
       <pre className="output tall">{status?.log || "(trống)"}</pre>
     </div>

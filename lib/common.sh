@@ -195,7 +195,7 @@ cleanup_task() {
 # Worker gọi kèm thời gian chờ để cửa sổ tmux của nó đóng trước (không chiếm chỗ).
 kick() {
   [ -n "$AHQ_NO_KICK$AHQ_DRY_RUN" ] && return 0
-  ( nohup /bin/bash -c 'sleep "$1"; exec /bin/bash "$2"' kick "${1:-0}" "$HQ/dispatcher.sh" >/dev/null 2>&1 & ) >/dev/null 2>&1
+  ( nohup /bin/bash -c 'sleep "$1"; exec /bin/bash "$2" kick' kick "${1:-0}" "$HQ/dispatcher.sh" >/dev/null 2>&1 & ) >/dev/null 2>&1
   return 0
 }
 

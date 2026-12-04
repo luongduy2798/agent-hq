@@ -32,6 +32,8 @@ import {
   epicDiff,
   epicPr,
   epicCleanup,
+  planFile,
+  dispatcherInfo,
   epicWorktree,
   hqDir,
   listEpics,
@@ -210,6 +212,7 @@ function registerIpc() {
       return logs.map((l) => ({ ...l, task: byKey.get(l.key) }));
     }),
   );
+  ipcMain.handle("dispatcher:state", guard(() => dispatcherInfo()));
   ipcMain.handle("workers:read", guard((_e, key: string) => readLog(key)));
   ipcMain.handle(
     "board:summary",
@@ -219,6 +222,14 @@ function registerIpc() {
   ipcMain.handle(
     "epics:diff",
     guard((_e, project: string, epic: string) => epicDiff(String(project), String(epic))),
+  );
+  ipcMain.handle(
+    "plan:open",
+    guard(async (_e, project: string) => {
+      const file = await planFile(String(project));
+      const error = await shell.openPath(file);
+      return { code: error ? 1 : 0, output: error || file };
+    }),
   );
   ipcMain.handle(
     "epics:action",

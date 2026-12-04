@@ -676,3 +676,135 @@ pre.diff .del {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- Dispatcher ---------- */
+.dispatcher-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+}
+.dispatcher-count {
+  font-variant-numeric: tabular-nums;
+  min-width: 5ch;
+  font-weight: 600;
+}
+.dispatcher-count.run {
+  color: var(--accent);
+}
+
+/* ---------- System state ---------- */
+.system-state {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  display: grid;
+  gap: 12px;
+}
+.system-state.running {
+  border-color: #24503a;
+  background: #13201a;
+}
+.system-state.paused {
+  border-color: #3a4150;
+}
+.system-state.partial {
+  border-color: #6b5222;
+  background: #211c12;
+}
+.system-headline {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.system-icon {
+  font-size: 18px;
+  width: 22px;
+  text-align: center;
+}
+.system-state.running .system-icon {
+  color: var(--ok);
+}
+.system-state.paused .system-icon {
+  color: var(--muted);
+}
+.system-state.partial .system-icon {
+  color: var(--warn);
+}
+.system-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.system-state .dispatcher-control {
+  padding-top: 10px;
+  border-top: 1px solid #24503a;
+}
+.section-title {
+  margin-top: 20px;
+}
+.section-title + .cards {
+  margin-top: 0;
+}
+
+/* ---------- Dự án ---------- */
+.project-tag {
+  display: inline-block;
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 5px;
+  padding: 1px 7px;
+  background: hsl(var(--hue, 220) 35% 20%);
+  color: hsl(var(--hue, 220) 75% 78%);
+  white-space: nowrap;
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 6px;
+  border-bottom: 1px solid #1d2027;
+  background: #15181d;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.filter-bar {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.project-select {
+  width: auto;
+  max-width: 280px;
+  padding: 4px 8px;
+  -webkit-app-region: no-drag;
+}
+.filter-bar .project-select {
+  width: 100%;
+  max-width: none;
+}
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.planner-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  flex: none;
+}
+.planner-info code {
+  user-select: text;
+}
+.stack {
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+}
