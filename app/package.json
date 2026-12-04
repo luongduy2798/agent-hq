@@ -12,7 +12,8 @@
     "build": "npm run build:main && npm run build:renderer",
     "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit",
-    "dist": "npm run build && electron-builder --mac dmg --arm64"
+    "dist": "npm run build && electron-builder --mac dmg --arm64",
+    "icon": "electron scripts/render-icon.cjs"
   },
   "build": {
     "appId": "com.agenthq.app",
@@ -33,7 +34,8 @@
       "target": "dmg",
       "identity": "-",
       "hardenedRuntime": false,
-      "gatekeeperAssess": false
+      "gatekeeperAssess": false,
+      "icon": "build/icon.png"
     },
     "dmg": {
       "title": "Agent HQ"
