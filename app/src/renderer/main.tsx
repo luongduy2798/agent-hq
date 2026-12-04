@@ -18,6 +18,7 @@ import {
   type WorkerLog,
 } from "../shared/types";
 import "./style.css";
+import logo from "../../build/icon.svg";
 
 declare global {
   interface Window {
@@ -84,7 +85,14 @@ function App() {
   return (
     <div className="app">
       <nav className="sidebar">
-        <div className="brand">Agent HQ</div>
+        <div className="brand" title="Agent HQ">
+          <img src={logo} alt="" />
+          <span>
+            Agent
+            <br />
+            Headquarters
+          </span>
+        </div>
         {TABS.map((t) => (
           <button key={t.id} className={tab === t.id ? "nav active" : "nav"} onClick={() => setTab(t.id)}>
             <span className="icon">{t.icon}</span>

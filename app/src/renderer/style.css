@@ -129,9 +129,19 @@ h2 {
   -webkit-app-region: drag;
 }
 .brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-weight: 600;
   font-size: 14px;
-  padding: 0 8px 12px;
+  line-height: 1.15;
+  padding: 0 4px 14px;
+}
+.brand img {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  margin: -4px -2px;
 }
 .nav {
   display: flex;
