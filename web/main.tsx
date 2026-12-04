@@ -62,7 +62,7 @@ const BOARD = [
 ];
 const CLOSED = ["Failed", "Cancelled"];
 const ALL_STATUSES = [...BOARD, ...CLOSED];
-const MODELS = ["", "haiku", "sonnet", "opus"];
+const MODELS = ["", "haiku", "sonnet", "opus", "codex"];
 const EFFORTS = ["", "low", "medium", "high", "max"];
 const DONE_LIMIT = 15;
 

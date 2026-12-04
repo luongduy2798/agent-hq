@@ -14,7 +14,7 @@ export const STATUSES = [
 ] as const;
 export type Status = (typeof STATUSES)[number];
 const CLOSED = new Set<string>(["Done", "Cancelled"]);
-const MODELS = ["", "haiku", "sonnet", "opus"];
+const MODELS = ["", "haiku", "sonnet", "opus", "codex"];
 const EFFORTS = ["", "low", "medium", "high", "max"];
 const AUTONOMY = ["Auto", "Ask first"];
 

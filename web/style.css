@@ -344,6 +344,10 @@ label {
   background: #33224d;
   color: #d3b6ff;
 }
+.model.m-codex {
+  background: #3a2a1f;
+  color: #f0b48f;
+}
 .model.m-default {
   background: #2d3138;
   color: var(--muted);

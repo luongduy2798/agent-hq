@@ -121,6 +121,9 @@ test("run stats accumulate atomically", async () => {
 
 test("validation rejects unknown enums and bad ids", async () => {
   const env = await makeEnv();
+  const codex = await agent(env, "POST", "/api/tasks", { name: "C", model: "codex", effort: "max" });
+  assert.equal(codex.status, 201);
+  assert.equal(codex.body.model, "codex");
   assert.equal(
     (await agent(env, "POST", "/api/tasks", { name: "A", model: "gpt" }))
       .status,
