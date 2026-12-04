@@ -111,8 +111,16 @@ Backlog ─(planner viết spec)─▶ Waiting ─(phụ thuộc Done)─▶ Rea
 - Câu hỏi chờ quá `ESCALATE_AFTER_MIN` phút mà chưa ai xử lý thì dispatcher tự báo Telegram.
 - Worker không được push, tạo hay merge PR, đụng vào nhánh epic, hay tự đổi trạng thái task ngoài `ahq finish/ask/fail` (chặn bằng `templates/worker-settings.json`). Việc ghép vào epic do script làm, có khóa repo nên nhiều worker xong cùng lúc không đụng nhau.
 
+## Tiết kiệm token
+Mỗi worker Claude nạp khoảng 40-50 nghìn token lúc khởi động (system prompt và công cụ của Claude Code). Với task nhỏ, đây là phần lớn chi phí. Hệ thống giảm khoản này theo ba cách:
+- **Gộp việc nhỏ:** planner gộp các việc vặt cùng vùng code (sửa text, vài file nhỏ, docs, config) vào một task, thay vì mỗi việc một task.
+- **Dùng lại cache:** khoảng 26 nghìn token đầu prompt của worker Claude giống nhau giữa các worker cùng model. Khi nhiều worker khởi động cùng lúc, worker đầu chạy ngay và tạo cache; các worker còn lại chờ `WORKER_START_GAP` giây (mặc định 5) rồi cùng chạy, đọc phần đó từ cache, rẻ hơn khoảng 10 lần so với ghi mới. Cache còn nóng (có worker cùng model khởi động trong `WORKER_CACHE_WARM` giây, mặc định 240) thì worker mới chạy ngay. Đặt `WORKER_START_GAP=0` để tắt.
+- **Tóm tắt task phụ thuộc:** task có `blocked_by` nhận tóm tắt (`ahq finish`) của các task đó trong prompt, nên ít phải đọc lại code để biết task trước đã làm gì.
+
+Model chọn theo độ khó từng task (bảng trong skill ahq-plan): việc nhẹ dùng haiku. Codex chỉ dùng khi người dùng bảo.
+
 ## Worker Codex
-Task có model `codex` được làm bằng Codex CLI trên máy (`codex exec`) thay cho Claude, dùng model và tài khoản trong `~/.codex/config.toml`. Model `codex/<slug>` chạy một model Codex cụ thể (vd `codex/gpt-6.2-astra`). Khi giao task cho Codex, planner tự chọn model Codex theo độ khó dựa vào mô tả của Codex: việc nhẹ dùng model cho việc dễ (gpt-6-luna), việc vừa dùng model chính cho code (gpt-6.2-sol), việc khó dùng model mạnh nhất (gpt-6.2-astra). Muốn mọi task đều dùng Codex thì đặt model mặc định (DEFAULT_MODEL) trong Cài đặt của app.
+Task có model `codex` được làm bằng Codex CLI trên máy (`codex exec`) thay cho Claude, dùng model và tài khoản trong `~/.codex/config.toml`. Model `codex/<slug>` chạy một model Codex cụ thể (vd `codex/gpt-6.2-astra`). Planner chỉ dùng Codex khi người dùng bảo (dự phòng khi sắp hết quota Claude). Khi đó planner tự chọn model Codex theo độ khó, kể cả khi người dùng chỉ nói "dùng codex": việc nhẹ dùng model cho việc dễ (gpt-6-luna), việc vừa dùng model chính cho code (gpt-6.2-sol), việc khó dùng model mạnh nhất (gpt-6.2-astra). Muốn mọi task đều dùng Codex thì đặt model mặc định (DEFAULT_MODEL) trong Cài đặt của app.
 
 Mức suy luận (effort): low, medium, high, xhigh, max; một số model Codex có thêm ultra. Model không hỗ trợ mức đã chọn thì worker dùng mức cao nhất model hỗ trợ (Claude: ultra thành max; vd gpt-5.5: max thành xhigh).
 

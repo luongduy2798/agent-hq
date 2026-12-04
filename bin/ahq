@@ -294,7 +294,7 @@ case "$cmd" in
     [ -n "$st" ] || { [ -n "$BLOCKED" ] && st="Waiting" || st="Ready"; }
     PROPS="$PROPS"$'\n'"$(kv status "$st")"
     res=$(api POST tasks "$(props_json)") || exit 1
-    echo "$(printf '%s' "$res" | prop key) project=$PROJ_OPT status=$st"
+    echo "$(printf '%s' "$res" | prop key) project=$PROJ_OPT status=$st model=$(printf '%s' "$res" | prop model) effort=$(printf '%s' "$res" | prop effort)"
     kick ;;
 
   update)

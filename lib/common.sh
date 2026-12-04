@@ -390,3 +390,30 @@ claude_probe() {
   rm -f "$out"
   printf '%s' "$model"
 }
+
+# claude_start_gap MODEL: dùng lại cache prompt giữa các worker Claude cùng model. Phần đầu prompt của Claude Code (công cụ,
+# system prompt: khoảng 26 nghìn token) giống nhau giữa các worker. Khi cache nguội, worker đầu tiên chạy ngay và tạo cache;
+# các worker khởi động trong WORKER_START_GAP giây (mặc định 5) sau nó chờ đến đúng mốc đó rồi cùng chạy, đọc từ cache
+# (rẻ hơn khoảng 10 lần). Cache còn nóng (có worker cùng model khởi động trong WORKER_CACHE_WARM giây, mặc định 240) thì
+# chạy ngay. Khóa mkdir chỉ giữ lúc đọc/ghi mốc, không giữ khi chờ.
+claude_start_gap() {
+  local gap="${WORKER_START_GAP:-5}" warm="${WORKER_CACHE_WARM:-240}" lock="$HQ/state/claude-start.lock"
+  local first="$HQ/state/claude-start.$1" last="$HQ/state/claude-used.$1" now f l wait=0 i=0
+  [ "$gap" -gt 0 ] 2>/dev/null || return 0
+  until mkdir "$lock" 2>/dev/null; do
+    # Khóa bỏ lại do worker bị tắt giữa chừng: quá 1 phút thì gỡ
+    [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
+    i=$((i + 1)); [ "$i" -gt 300 ] && break
+    sleep 0.2
+  done
+  now=$(date +%s); f=$(cat "$first" 2>/dev/null || echo 0); l=$(cat "$last" 2>/dev/null || echo 0)
+  if [ $((now - f)) -lt "$gap" ]; then
+    wait=$((f + gap - now))        # worker đầu đang tạo cache: chờ tới mốc của nó
+  elif [ $((now - l)) -ge "$warm" ]; then
+    echo "$now" > "$first"         # cache nguội: worker này tạo cache, chạy ngay
+  fi
+  echo $((now + wait)) > "$last"
+  rmdir "$lock" 2>/dev/null
+  [ "$wait" -gt 0 ] && sleep "$wait"
+  return 0
+}

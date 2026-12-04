@@ -23,6 +23,7 @@ Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn khôn
 
 ## 2. Chia task
 - Mỗi task là một thay đổi review và test được độc lập (thành một commit trên nhánh epic), thường dưới khoảng 400 dòng.
+- **Không chia quá nhỏ:** mỗi worker mất một khoản token cố định lúc khởi động (khoảng 40-50 nghìn token, chiếm phần lớn chi phí của task nhỏ). Gộp các việc vặt cùng vùng code (sửa text, thêm vài file nhỏ, đổi config, cập nhật docs) vào một task, thay vì mỗi việc một task. Chỉ tách khi các phần cần chạy song song để nhanh hơn, cần model khác nhau, hoặc gộp lại thì quá 400 dòng.
 - Ghi rõ **vùng code** (file, thư mục) của từng task.
 - **Phụ thuộc:**
   - B cần code của A thì B blocked by A.
@@ -33,21 +34,23 @@ Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn khôn
 ## 3. Chọn model, effort, mức tự chủ
 | Loại task | Model | Effort |
 |---|---|---|
-| Sửa text, docs, config, đổi tên | haiku | low |
+| Sửa text, docs, config, ghi chú, đổi tên | haiku | low |
 | CRUD, UI theo mẫu có sẵn, viết test cho code đã có, bug rõ nguyên nhân | sonnet | medium |
 | Tính năng nhiều file, refactor vừa, bug chưa rõ nguyên nhân | sonnet | high |
 | Kiến trúc, migration, auth/bảo mật, xử lý đồng thời, debug khó | opus | high, xhigh hoặc max |
 
+Chọn lại cho từng task theo bảng, kể cả task demo hay yêu cầu nhanh ("tạo thêm 2 task"): không chép model của lượt trước. Trong một đợt, các task có thể dùng model khác nhau. Người dùng nói rõ model nào thì dùng đúng model đó.
+
 Mức suy luận: low < medium < high < xhigh (rất cao) < max. `ultra` chỉ có ở một số model Codex.
 
-**Worker Codex:** giao task cho Codex CLI trên máy thay cho Claude khi người dùng yêu cầu, hoặc khi model mặc định (DEFAULT_MODEL trong config.env) là codex. Tự chọn model Codex theo độ khó, giống cách chọn model Claude ở bảng trên:
+**Worker Codex:** chỉ dùng khi người dùng bảo, vì họ dùng Codex khi sắp hết quota Claude. Không tự chuyển sang Codex. Khi được bảo dùng Codex, chọn model Codex theo cùng bảng độ khó:
 - Chạy `ahq models` một lần. Mục `codex` chỉ gồm bản mới nhất của mỗi dòng model trên máy, có mô tả (`desc`) và các mức suy luận model hỗ trợ (`efforts`).
 - Việc nhẹ (dòng haiku): dòng luna, model cho việc dễ ("for easier tasks"). Hiện là gpt-6-luna.
 - Việc vừa (các dòng sonnet): dòng sol, model chính cho code ("go-to model for coding"). Hiện là gpt-6.2-sol.
 - Việc khó (dòng opus): dòng astra, model mạnh nhất ("most capable"). Hiện là gpt-6.2-astra.
 - Dòng terra chuyên về hình ảnh và computer use: chỉ dùng khi task đúng loại đó.
 - Ghi `--model codex/<slug>` và `--effort` theo cột Effort. Model không hỗ trợ mức đã chọn thì worker tự hạ xuống mức cao nhất model có.
-- Người dùng chỉ định model Codex nào thì dùng đúng model đó. `--model codex` (không slug) là model mặc định trong config Codex của máy.
+- Người dùng chỉ định model Codex nào thì dùng đúng model đó. Họ chỉ nói "dùng codex" thì vẫn chọn theo độ khó như trên, không dùng `--model codex` (model mặc định trong config Codex).
 - Task Codex lỗi "No active credentials" nghĩa là tài khoản Codex của máy không dùng được model đó: đổi task sang `--model codex` rồi chạy lại, và báo người dùng.
 
 Codex hỏi bằng `ahq ask`; hệ thống gõ câu hỏi vào cửa sổ planner với dòng "[Tin tự động từ worker T-n (Codex)...]": xử lý như câu hỏi worker bình thường (skill ahq-answer).

@@ -99,12 +99,25 @@ $INFO"
   RESUME=1
 else
   RESUME=""
+  # Tóm tắt của các task phụ thuộc (ahq finish), để worker biết task trước đã làm gì mà không phải đọc lại hết code.
+  # Lấy từ state/, hoặc từ thân commit "T-n: ..." trên epic nếu state đã dọn.
+  DEP_NOTES=""
+  for d in $(printf '%s' "$page" | prop blocked_by | tr ',' ' '); do
+    dkey=$(task_key "$d")
+    dsum=$(cat "$HQ/state/$dkey.summary" 2>/dev/null)
+    [ -n "$dsum" ] || dsum=$(git -C "$REPO_DIR" log --all -1 --format=%b --grep="^$dkey: " 2>/dev/null)
+    dsum=$(printf '%s' "$dsum" | tr '\n' ' ' | cut -c1-600)
+    DEP_NOTES="$DEP_NOTES
+- $dkey $(get_task "$d" | prop name): ${dsum:-không có tóm tắt}"
+  done
   PROMPT="$INFO
 
 Mô tả task:
-$SPEC
-${ANSWER:+
-Ghi chú thêm: $ANSWER}"
+$SPEC${ANSWER:+
+
+Ghi chú thêm: $ANSWER}${DEP_NOTES:+
+
+Task làm trước mà task này phụ thuộc (code đã có trong worktree, đọc thêm khi cần):$DEP_NOTES}"
 fi
 
 export AHQ_TASK_ID="$KEY" AHQ_PROJECT="$PROJECT"
@@ -216,6 +229,7 @@ else
   fi
   update_task "$ID" "$(kv session_id "$SID")" "$(kv branch "$BRANCH")" || say "Cảnh báo: không ghi được Session ID lên board"
   CEFF=$(effort_fit "$EFFORT" "low medium high xhigh max")
+  claude_start_gap "$MODEL"
   # shellcheck disable=SC2086
   AHQ_ACTOR=worker claude -p "$PROMPT" $SESSION_ARGS \
     --name "$KEY" \
