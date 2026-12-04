@@ -244,3 +244,43 @@ test("dispatcher runs: next scheduled run, validation, web is read-only", async 
   });
   assert.equal(write.status, 403);
 });
+
+test("delete project: refuses busy, cancels or deletes tasks, web is forbidden", async () => {
+  const env = await makeEnv();
+  await agent(env, "PUT", "/api/projects", { names: ["app", "old"] });
+  const a = await agent(env, "POST", "/api/tasks", { name: "A", project: "old", spec: "x" });
+  const b = await agent(env, "POST", "/api/tasks", { name: "B", project: "old", spec: "x" });
+  await agent(env, "POST", "/api/tasks", { name: "C", project: "app", spec: "x" });
+  await agent(env, "PATCH", `/api/tasks/${a.body.id}`, { status: "In progress" });
+  const busy = await agent(env, "DELETE", "/api/projects/old?tasks=cancel");
+  assert.equal(busy.status, 409);
+  assert.match(busy.body.error, /project_busy: T-1/);
+  assert.equal((await agent(env, "DELETE", "/api/projects/old?tasks=maybe")).status, 400);
+  await agent(env, "PATCH", `/api/tasks/${a.body.id}`, { status: "Done" });
+
+  const cancel = await agent(env, "DELETE", "/api/projects/old?tasks=cancel");
+  assert.equal(cancel.status, 200);
+  assert.equal(cancel.body.cancelled, 1);
+  assert.equal((await agent(env, "GET", `/api/tasks/${b.body.id}`)).body.status, "Cancelled");
+  // Tasks kept for reference still list the project
+  assert.deepEqual(cancel.body.projects, ["app", "old"]);
+
+  const del = await agent(env, "DELETE", "/api/projects/old?tasks=delete");
+  assert.equal(del.body.deleted, 2);
+  assert.deepEqual(del.body.projects, ["app"]);
+  assert.equal((await agent(env, "GET", `/api/tasks/${a.body.id}`)).status, 404);
+  assert.equal((await agent(env, "GET", "/api/tasks?project=app")).body.length, 1);
+
+  const login = await raw(env, "/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: ORIGIN },
+    body: JSON.stringify({ password: PASSWORD }),
+  });
+  const cookie = login.headers.get("Set-Cookie")!.split(";")[0];
+  const csrf = login.body.csrf;
+  const web = await raw(env, "/api/projects/app?tasks=delete", {
+    method: "DELETE",
+    headers: { Cookie: cookie, Origin: ORIGIN, "X-CSRF-Token": csrf },
+  });
+  assert.equal(web.status, 403);
+});

@@ -372,4 +372,40 @@ export function addProjects(env: Env, names: unknown) {
   transaction(env, () => clean.forEach((name) => ensureProject(env, name)));
   return listProjects(env);
 }
+/**
+ * Removes a project from the board. tasks="delete" deletes its tasks (with their events and
+ * dependencies); tasks="cancel" keeps them for reference and cancels the ones still open, so
+ * nothing picks them up again. Refused while a worker is busy on one of its tasks.
+ */
+export function deleteProject(env: Env, name: string, tasks: unknown) {
+  if (!/^[\w.-]{1,100}$/.test(name)) throw new AppError("invalid_project");
+  const mode = oneOf(tasks, "tasks", ["delete", "cancel"] as const);
+  return transaction(env, () => {
+    const busy = all<{ key: string }>(
+      env,
+      "SELECT 'T-' || id AS key FROM tasks WHERE project=? AND status IN ('In progress','Review') ORDER BY id",
+      name,
+    ).map((t) => t.key);
+    if (busy.length) throw new AppError(`project_busy: ${busy.join(", ")}`, 409);
+    let deleted = 0;
+    let cancelled = 0;
+    if (mode === "delete") {
+      deleted = all<{ n: number }>(env, "SELECT COUNT(*) AS n FROM tasks WHERE project=?", name)[0].n;
+      exec(env, "DELETE FROM tasks WHERE project=?", name);
+    } else {
+      const open = all<{ id: number }>(
+        env,
+        "SELECT id FROM tasks WHERE project=? AND status NOT IN ('Done','Cancelled')",
+        name,
+      );
+      for (const t of open) {
+        exec(env, "UPDATE tasks SET status='Cancelled', updated_at=? WHERE id=?", now(), t.id);
+        event(env, t.id, "app", "status", "Cancelled (xóa dự án)");
+      }
+      cancelled = open.length;
+    }
+    exec(env, "DELETE FROM projects WHERE name=?", name);
+    return { project: name, deleted, cancelled, projects: listProjects(env) };
+  });
+}
 export const isClosed = (status: string) => CLOSED.has(status);

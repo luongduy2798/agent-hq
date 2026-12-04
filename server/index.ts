@@ -18,6 +18,7 @@ import {
 import { dispatcherState, recordDispatcherRun } from "./dispatcher";
 import {
   addProjects,
+  deleteProject,
   createTask,
   deleteTask,
   getTask,
@@ -106,6 +107,12 @@ async function route(
     return json(listProjects(env));
   if (path === "/api/projects" && method === "PUT")
     return json(addProjects(env, (await jsonBody(request)).names));
+  const project = path.match(/^\/api\/projects\/([^/]+)$/);
+  if (project && method === "DELETE") {
+    // Chỉ app/ahq (token) được xóa dự án; web không
+    if (actor === "web") throw new AppError("forbidden", 403);
+    return json(deleteProject(env, decodeURIComponent(project[1]), url.searchParams.get("tasks")));
+  }
   if (path === "/api/tasks" && method === "GET")
     return json(
       listTasks(env, {
