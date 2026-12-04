@@ -12,6 +12,7 @@ export const CONFIG_FIELDS = [
   { key: "AHQ_URL", label: "Board URL", secret: false },
   { key: "AHQ_TOKEN", label: "Board API token", secret: true },
   { key: "MAX_WORKERS", label: "Số worker chạy cùng lúc", secret: false },
+  { key: "AUTO_PR", label: "Tự tạo PR khi task xong (1/0)", secret: false },
   { key: "DEFAULT_MODEL", label: "Model mặc định của worker", secret: false },
   { key: "DEFAULT_EFFORT", label: "Effort mặc định", secret: false },
   { key: "WORKER_MAX_TURNS", label: "Số lượt tối đa mỗi lần chạy", secret: false },
@@ -59,6 +60,29 @@ export interface WorkerLog {
   modified: number;
 }
 
+export interface EpicInfo {
+  project: string;
+  epic: string;
+  tasks: { key: string; name: string; status: string }[];
+  total: number;
+  done: number;
+  open: number;
+  pr: string;
+  worktree: string;
+  local: boolean;
+  /** Files that differ from the main branch (only what is not merged yet). */
+  files: number;
+  base: string;
+  compare: string;
+}
+export interface EpicDiff {
+  stat: string;
+  diff: string;
+  log: string;
+  truncated: boolean;
+}
+export type EpicAction = "pr" | "open" | "terminal";
+
 export type Action = "start" | "stop" | "dispatch" | "install";
 export interface ActionResult {
   code: number;
@@ -88,6 +112,9 @@ export interface AgentHQApi {
   workerLogs(): Promise<WorkerLog[]>;
   readLog(key: string): Promise<string>;
   boardSummary(): Promise<BoardSummary | null>;
+  epics(): Promise<EpicInfo[]>;
+  epicDiff(project: string, epic: string): Promise<EpicDiff>;
+  epicAction(project: string, epic: string, action: EpicAction): Promise<ActionResult>;
   boardBounds(bounds: Bounds | null): void;
   boardReload(): void;
   boardOpenExternal(): void;

@@ -20,14 +20,15 @@ ahq ask ID "câu hỏi"                    (worker) Ghi câu hỏi, chuyển Nee
 ahq answer ID "trả lời" [--model m] [--effort e]
                                        (planner) Trả lời, chuyển Resume; có thể nâng model/effort
 ahq escalate ID "tin nhắn"              (planner) Báo người dùng qua Telegram
-ahq review ID PR_URL                    (worker) Ghi PR, chuyển Review
-ahq merge ID                            (planner) Merge PR vào epic/*, dọn worktree, chuyển Done
-ahq reject ID "góp ý"                   (planner) Trả về worker sửa tiếp
+ahq finish ID "tóm tắt"                 (worker) Dev xong: chuyển Review, rồi được tự ghép vào epic trên máy -> Done
+ahq merge ID                            Ghép lại nhánh task vào epic trên máy (sau khi sửa tay conflict)
+ahq reject ID "góp ý"                   Trả về worker sửa tiếp
 ahq fail ID "lý do"                     Chuyển Failed
 ahq cancel ID                           Hủy task
-ahq epic NAME [--project P]             Tạo nhánh epic/NAME từ nhánh chính trên origin
-ahq import-notion --db LINK [--project P] [--people-prop Assignee --person-email you@x.com]
-       [--spec-prop Description]       Kéo task từ database Notion của team vào Backlog
+ahq epic NAME [--project P]             Tạo nhánh epic/NAME trên máy (từ origin/<nhánh chính>) và worktree tích hợp
+ahq epics [--project P]                 JSON các epic: tiến độ task, worktree, số file khác nhánh chính, PR
+ahq pr EPIC|ID [--project P]            Push epic (hoặc nhánh task không có epic), tạo hoặc cập nhật PR vào nhánh chính (không merge).
+                                       Tự chạy sau mỗi task Done khi AUTO_PR=1
 ahq notify "tin nhắn"                   Gửi Telegram
 ahq open                                In địa chỉ web của board
 
@@ -122,18 +123,20 @@ case "$cmd" in
     [ -n "$st" ] || { [ -n "$BLOCKED" ] && st="Waiting" || st="Ready"; }
     PROPS="$PROPS"$'\n'"$(kv status "$st")"
     res=$(api POST tasks "$(props_json)") || exit 1
-    echo "$(printf '%s' "$res" | prop key) project=$PROJ_OPT status=$st" ;;
+    echo "$(printf '%s' "$res" | prop key) project=$PROJ_OPT status=$st"
+    kick ;;
 
   update)
     id="$1"; shift
     parse_fields "$@"
     [ -n "$PROJ_OPT" ] && PROPS="$PROPS"$'\n'"$(kv project "$PROJ_OPT")"
     [ -n "$STATUS_OPT" ] && PROPS="$PROPS"$'\n'"$(kv status "$STATUS_OPT")"
-    update_task "$id" "$(props_json)" && echo "Đã cập nhật $(task_key "$id")" ;;
+    update_task "$id" "$(props_json)" && echo "Đã cập nhật $(task_key "$id")"
+    [ -n "$STATUS_OPT" ] && kick ;;
 
   status)
     [ -n "$2" ] || die "Dùng: ahq status ID STATUS"
-    set_status "$1" "$2" && echo "$(task_key "$1") -> $2" ;;
+    set_status "$1" "$2" && echo "$(task_key "$1") -> $2" && kick ;;
 
   ask)
     proj=$(get_task "$1" | prop project)
@@ -150,7 +153,7 @@ case "$cmd" in
         *) die "Tham số không rõ: $1" ;;
       esac
     done
-    update_task "$id" "$(props_json)" && echo "$(task_key "$id") -> Resume" ;;
+    update_task "$id" "$(props_json)" && echo "$(task_key "$id") -> Resume" && kick ;;
 
   escalate)
     id="$1"; msg="$2"
@@ -166,28 +169,21 @@ Câu hỏi của worker: $q
 Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$proj, hoặc: ahq answer $(task_key "$id") \"...\""
     update_task "$id" "$(kvb escalated true)" && echo "Đã báo người dùng." ;;
 
-  review)
-    [ -n "$2" ] || die "Dùng: ahq review ID PR_URL"
-    update_task "$1" "$(kv pr "$2")" "$(kv status Review)" && echo "$(task_key "$1") -> Review" ;;
+  finish|review)
+    # review là tên cũ (ahq review ID PR_URL): vẫn nhận, coi như finish
+    [ -n "$1" ] || die "Dùng: ahq finish ID \"tóm tắt\""
+    key=$(task_key "$1")
+    [ "$cmd" = finish ] && [ -n "$2" ] && printf '%s\n' "$2" > "$HQ/state/$key.summary"
+    update_task "$1" "$(kv status Review)" \
+      && echo "$key -> Review (dev xong). Nhánh sẽ được ghép vào epic ngay khi bạn kết thúc." ;;
 
   merge)
-    id="$1"
-    task=$(get_task "$id") || exit 1
-    pr=$(printf '%s' "$task" | prop pr)
-    [ -n "$pr" ] || die "Task chưa có PR"
-    require_project "$(printf '%s' "$task" | prop project)"
-    base=$(cd "$REPO_DIR" && gh pr view "$pr" --json baseRefName -q .baseRefName) || die "Không đọc được PR"
-    case "$base" in
-      epic/*) ;;
-      *) die "PR nhắm vào '$base'. ahq merge chỉ merge vào epic/*; PR vào nhánh chính do người dùng merge." ;;
-    esac
-    key=$(task_key "$id")
-    [ -d "$HQ/worktrees/$key" ] && git -C "$REPO_DIR" worktree remove --force "$HQ/worktrees/$key" 2>/dev/null
-    (cd "$REPO_DIR" && gh pr merge "$pr" --squash --delete-branch) || die "Merge thất bại (conflict hoặc CI). Dùng ahq reject để worker rebase."
-    set_status "$id" Done && echo "$key đã merge vào $base -> Done" ;;
+    [ -n "$1" ] || die "Cần ID"
+    merge_into_epic "$1"; rc=$?
+    kick; exit $rc ;;
 
   reject)
-    update_task "$1" "$(kv answer "Planner yêu cầu sửa: $2")" "$(kv status Resume)" && echo "$(task_key "$1") -> Resume" ;;
+    update_task "$1" "$(kv answer "Yêu cầu sửa: $2")" "$(kv status Resume)" && echo "$(task_key "$1") -> Resume" && kick ;;
 
   fail)
     update_task "$1" "$(kv question "$2")" "$(kv status Failed)" && echo "$(task_key "$1") -> Failed" ;;
@@ -199,29 +195,104 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$proj, hoặc: ahq answer $
     [ -n "$1" ] || die "Cần tên epic"
     name="${1#epic/}"; shift
     if [ "$1" = "--project" ]; then require_project "$2"; else require_project ""; fi
-    git -C "$REPO_DIR" fetch -q origin "$BASE_BRANCH" || die "git fetch thất bại"
-    if git -C "$REPO_DIR" ls-remote --exit-code --heads origin "epic/$name" >/dev/null 2>&1; then
-      echo "epic/$name đã có trên origin ($PROJECT)"
-    else
-      git -C "$REPO_DIR" push -q origin "origin/$BASE_BRANCH:refs/heads/epic/$name" \
-        && echo "Đã tạo epic/$name từ $BASE_BRANCH ($PROJECT)"
-    fi ;;
+    ensure_epic "$name" || exit 1
+    echo "epic/$name sẵn sàng trên máy ($PROJECT). Worktree kiểm tra: $(epic_wt "$name")" ;;
 
-  import-notion)
-    PROPS=""; proj="$(current_project)"
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --db)           PROPS="$PROPS"$'\n'"$(kv database "$2")"; shift 2 ;;
-        --project)      proj="$2"; shift 2 ;;
-        --people-prop)  PROPS="$PROPS"$'\n'"$(kv people_prop "$2")"; shift 2 ;;
-        --person-email) PROPS="$PROPS"$'\n'"$(kv person_email "$2")"; shift 2 ;;
-        --spec-prop)    PROPS="$PROPS"$'\n'"$(kv spec_prop "$2")"; shift 2 ;;
-        *) die "Tham số không rõ: $1" ;;
-      esac
-    done
-    [ -n "$proj" ] && PROPS="$PROPS"$'\n'"$(kv project "$proj")"
-    res=$(api POST import/notion "$(props_json)") || exit 1
-    printf '%s' "$res" | jq -r '"Import xong: \(.created) mới, \(.updated) cập nhật, \(.skipped) bỏ qua (Backlog)"' ;;
+  epics)
+    if [ "$1" = "--project" ]; then projs="$2"; else projs="$(current_project)"; [ -n "$projs" ] || projs=$(project_names); fi
+    for p in $projs; do
+      load_project "$p"
+      tasks=$(api GET "tasks?project=$(uri "$p")") || exit 1
+      printf '%s' "$tasks" | jq -c --arg p "$p" '
+        [.[] | select(.epic != "")] | group_by(.epic)[] | {
+          project: $p, epic: .[0].epic,
+          tasks: [.[] | {key, name, status}],
+          total: length,
+          done: ([.[] | select(.status == "Done")] | length),
+          open: ([.[] | select(.status != "Done" and .status != "Cancelled")] | length),
+          pr: ([.[] | .pr | select(. != null and startswith("http"))] | last // "")
+        }' | while IFS= read -r e; do
+        name=$(printf '%s' "$e" | jq -r '.epic | sub("^epic/"; "")')
+        wt=$(epic_wt "$name")
+        ahead=0; local_branch=false; ref=""
+        cmp="origin/$BASE_BRANCH"; git -C "$REPO_DIR" show-ref --verify -q "refs/remotes/$cmp" || cmp="$BASE_BRANCH"
+        if git -C "$REPO_DIR" show-ref --verify -q "refs/heads/epic/$name"; then
+          local_branch=true; ref="epic/$name"
+        elif git -C "$REPO_DIR" show-ref --verify -q "refs/remotes/origin/epic/$name"; then
+          ref="origin/epic/$name"   # epic tạo theo luồng cũ, chỉ có trên origin
+        fi
+        # Số file khác nhánh chính (diff ba chấm: chỉ phần chưa merge, kể cả khi PR trước merge kiểu squash)
+        [ -n "$ref" ] && ahead=$(git -C "$REPO_DIR" diff --name-only "$cmp...$ref" 2>/dev/null | grep -c . )
+        printf '%s' "$e" | jq -c --arg wt "$wt" --argjson ex "$([ -d "$wt" ] && echo true || echo false)" \
+          --argjson lb "$local_branch" --argjson ahead "${ahead:-0}" --arg base "$BASE_BRANCH" --arg cmp "$cmp" \
+          '. + {worktree: (if $ex then $wt else "" end), local: $lb, files: $ahead, base: $base, compare: $cmp}'
+      done
+    done | jq -s . ;;
+
+  pr)
+    # Push nhánh và tạo PR vào nhánh chính (đã có PR mở thì cập nhật). Không bao giờ merge.
+    # PR trước đã merge mà epic còn task mới: ghép nhánh chính vào epic rồi tạo PR mới chỉ gồm phần còn lại.
+    [ -n "$1" ] || die "Dùng: ahq pr EPIC|ID [--project P]"
+    target="$1"; shift
+    [ "$1" = "--project" ] && { AHQ_PROJECT="$2"; shift 2; }
+    name=""
+    case "$target" in
+      [Tt]-[0-9]*|[0-9]*)
+        task=$(get_task "$target") || exit 1
+        require_project "$(printf '%s' "$task" | prop project)"
+        [ -z "$(printf '%s' "$task" | prop epic)" ] || die "Task thuộc $(printf '%s' "$task" | prop epic): PR tạo theo epic, dùng ahq pr <tên epic>"
+        head=$(printf '%s' "$task" | prop branch)
+        title="$(task_key "$target"): $(printf '%s' "$task" | prop name)"
+        tasks="[$task]" ;;
+      *)
+        require_project ""
+        name="${target#epic/}"; head="epic/$name"
+        git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$head" || die "Không có nhánh $head trên máy"
+        title="$head"
+        tasks=$(api GET "tasks?project=$(uri "$PROJECT")") || exit 1
+        tasks=$(printf '%s' "$tasks" | jq -c --arg e "$head" '[.[] | select(.epic == $e)]') ;;
+    esac
+    [ -n "$head" ] || die "Không rõ nhánh cần tạo PR"
+    repo_lock || exit 1
+    trap repo_unlock EXIT
+    url=$(cd "$REPO_DIR" && gh pr list --head "$head" --state open --json url -q '.[0].url // ""') \
+      || die "Không gọi được gh (kiểm tra: gh auth status)"
+    if [ -z "$url" ] && [ -n "$name" ]; then
+      wt=$(epic_wt "$name")
+      ensure_epic "$name" || exit 1
+      git -C "$REPO_DIR" fetch -q origin "$BASE_BRANCH" || die "git fetch thất bại"
+      if ! git -C "$REPO_DIR" merge-base --is-ancestor "origin/$BASE_BRANCH" "$head"; then
+        [ -z "$(git -C "$wt" status --porcelain --untracked-files=no)" ] || die "Worktree epic $wt có thay đổi chưa commit"
+        if ! git -C "$wt" merge -q --no-edit -m "Merge $BASE_BRANCH mới nhất vào $head" "origin/$BASE_BRANCH" >/dev/null 2>&1; then
+          git -C "$wt" merge --abort 2>/dev/null
+          die "Ghép $BASE_BRANCH vào $head bị conflict. Sửa tay trong $wt rồi chạy lại: ahq pr $name"
+        fi
+      fi
+      if [ -z "$(git -C "$REPO_DIR" rev-list "origin/$BASE_BRANCH..$head")" ]; then
+        echo "$head không còn thay đổi nào chưa vào $BASE_BRANCH: không cần PR mới"; exit 0
+      fi
+    fi
+    git -C "$REPO_DIR" push -q -u origin "refs/heads/$head:refs/heads/$head" || die "git push $head thất bại"
+    # Task của PR này: đã Done, chưa gắn PR nào (hoặc gắn chính PR đang mở)
+    mine='[.[] | select(.status == "Done") | select((.pr // "") == "" or .pr == $u)]'
+    body="Tạo tự động bởi agent-hq. Không tự merge: bạn merge khi muốn.
+
+Task trong PR:
+$(printf '%s' "$tasks" | jq -r --arg u "$url" "$mine | .[] | \"- \\(.key): \\(.name)\"")
+$(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "Cancelled") | .key] | if length > 0 then "\nĐang làm (sẽ được đẩy thêm vào PR này): " + join(", ") else "" end')"
+    if [ -n "$url" ]; then
+      (cd "$REPO_DIR" && gh pr edit "$url" --body "$body" >/dev/null 2>&1)
+      echo "Đã đẩy cập nhật lên PR: $url"
+    else
+      url=$(cd "$REPO_DIR" && gh pr create --base "$BASE_BRANCH" --head "$head" --title "$title" --body "$body") \
+        || die "gh pr create thất bại (nhánh đã được push)"
+      url=$(printf '%s' "$url" | grep -Eo 'https?://[^ ]+' | tail -n1)
+      echo "Đã tạo PR: $url"
+      log "[$PROJECT] tạo PR $url cho $head"
+    fi
+    for i in $(printf '%s' "$tasks" | jq -r --arg u "$url" "$mine | .[] | select(.pr != \$u) | .id"); do
+      update_task "$i" "$(kv pr "$url")" || true
+    done ;;
 
   notify)
     notify "$*" && echo "Đã gửi." ;;

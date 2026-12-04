@@ -1,38 +1,29 @@
 ---
 name: ahq-review
-description: Review PR của worker trong agent-hq (task ở trạng thái Review), merge vào nhánh epic hoặc trả về sửa, và mở PR cuối khi epic xong. Dùng khi worker báo đã xong task hoặc người dùng yêu cầu review.
-argument-hint: [mã task]
+description: Kiểm tra kết quả một epic của agent-hq (các task Done đã được ghép vào nhánh epic trên máy), trả task về sửa nếu cần, và tạo PR epic vào nhánh chính khi người dùng yêu cầu. Dùng khi người dùng muốn xem kết quả epic, review trước khi tạo PR, hoặc bảo tạo PR.
+argument-hint: [tên epic]
 ---
 
-# Review và merge
+# Kiểm tra epic và tạo PR
 
-1. Chọn task:
-   - Có mã task ($ARGUMENTS) thì dùng task đó.
-   - Không có thì chạy `ahq list Review` và review lần lượt.
-2. Với mỗi task:
+Task xong (Done) đã được hệ thống tự ghép (squash, mỗi task một commit) vào nhánh `epic/<tên>` trên máy. Không có PR cho từng task. Người dùng kiểm tra cả epic rồi mới tạo một PR vào nhánh chính.
+
+1. Chọn epic:
+   - Có tên ($ARGUMENTS) thì dùng epic đó.
+   - Không có thì chạy `ahq epics` và hỏi người dùng epic nào (ưu tiên epic có `open` = 0).
+2. Xem kết quả. Worktree tích hợp là `worktrees/epic-<tên>` trong thư mục agent-hq (`ahq epics` có trường `worktree`):
    ```
-   ahq show <ID>
-   gh pr view <PR> --json baseRefName,title,body,files,additions,deletions
-   gh pr diff <PR>
-   gh pr checks <PR>
+   git -C <worktree> log --oneline <nhánh chính>..HEAD     # mỗi task một commit "T-n: tên"
+   git -C <worktree> diff --stat <nhánh chính>...HEAD
+   git -C <worktree> diff <nhánh chính>...HEAD
    ```
+   Chạy test của dự án trong worktree đó nếu có lệnh test.
 3. Kiểm tra:
-   - [ ] Đúng spec và điều kiện hoàn thành
-   - [ ] Chỉ sửa trong vùng code của task, không có thay đổi lạc đề
-   - [ ] Có test cho phần mới, CI pass (hoặc không có CI thì log của worker cho thấy test pass: `tail -50 $HQ/logs/T-<số>.log`)
-   - [ ] PR nhắm vào nhánh `epic/*` của task
-   - [ ] Không lộ secrets, không tắt test, không có code tạm hay debug bị bỏ quên
-4. Kết quả:
-   - **Đạt:** `ahq merge <ID>`. Lệnh này merge (squash) vào nhánh epic, dọn worktree, chuyển Done. Task đang chờ nó sẽ tự chạy.
-   - **Chưa đạt:** `ahq reject <ID> "Cần sửa: 1) ... 2) ..."`. Worker sửa tiếp với nguyên ngữ cảnh.
-   - **Conflict:** `ahq reject <ID> "Rebase lên origin/epic/<tên> mới nhất, giải quyết conflict, chạy lại test"`.
-   - **Thiết kế sai hướng do spec:** sửa spec bằng `ahq update <ID> --spec "..."` rồi `ahq reject`.
-5. Bạn chỉ merge vào `epic/*`. Không bao giờ merge vào nhánh chính.
+   - [ ] Đủ các task của epic, đúng spec
+   - [ ] Không có thay đổi lạc đề, code tạm hay debug bị bỏ quên, secrets
+   - [ ] Test pass trên nhánh epic
+4. Báo người dùng ngắn gọn: epic đã làm gì, điểm cần họ tự xem, kết quả test.
+5. Nếu có task cần sửa: `ahq reject <ID> "Cần sửa: 1) ... 2) ..."`. Worker sửa tiếp trên nhánh task, rồi được ghép lại vào epic (thành thêm một commit). Không sửa tay trong worktree epic.
+6. **Chỉ khi người dùng bảo tạo PR:** `ahq pr <tên>`. Lệnh này push `epic/<tên>` và tạo PR vào nhánh chính (đã có PR thì chỉ đẩy cập nhật). Gửi link PR cho người dùng. Bạn không bao giờ merge PR vào nhánh chính.
 
-## Khi cả epic đã xong
-Mọi task của epic đã Done (kiểm tra bằng `ahq list --all` rồi lọc theo epic):
-```
-gh pr create --base <nhánh chính> --head epic/<tên> --title "..." --body "<tóm tắt thay đổi, danh sách task, cách test>"
-ahq notify "✅ Epic <tên> xong, PR cần bạn duyệt: <link>"
-```
-Cập nhật file `ahq plan`: đánh dấu epic chờ người dùng merge.
+Cập nhật file `ahq plan`: trạng thái epic (dev xong / đã tạo PR / đã merge).

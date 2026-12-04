@@ -36,7 +36,6 @@ load_project "$PROJ"
 MODEL="${MODEL:-$DEFAULT_MODEL}"
 EFFORT="${EFFORT:-$DEFAULT_EFFORT}"
 AUTONOMY="${AUTONOMY:-Auto}"
-BASE="${EPIC:-$BASE_BRANCH}"
 
 if [ -z "$BRANCH" ]; then
   SLUG=$(printf '%s' "$NAME" | perl -CS -MUnicode::Normalize -pe '$_=NFD($_); s/\pM//g; s/\x{111}/d/g; s/\x{110}/D/g' 2>/dev/null \
@@ -44,31 +43,41 @@ if [ -z "$BRANCH" ]; then
   BRANCH="task/$(printf '%s' "$KEY" | tr 'A-Z' 'a-z')${SLUG:+-$SLUG}"
 fi
 
-say "=== $KEY ($MODE) [$PROJECT] $NAME | model=$MODEL effort=$EFFORT | base=$BASE ==="
+say "=== $KEY ($MODE) [$PROJECT] $NAME | model=$MODEL effort=$EFFORT | ${EPIC:-không epic, từ $BASE_BRANCH} ==="
 
-# Chuẩn bị worktree
-git -C "$REPO_DIR" fetch -q origin || fail_task "git fetch thất bại"
+# Chuẩn bị worktree. Có epic: tách từ nhánh epic trên máy (đã chứa các task Done), không fetch.
+# Không có epic: tách từ origin/<nhánh chính>. Mọi thao tác ghi lên repo nằm trong khóa repo.
+if [ -n "$EPIC" ]; then
+  ensure_epic "$EPIC" 2>>"$LOGT" || fail_task "Không chuẩn bị được $EPIC (xem $LOGT)"
+  FROM="$EPIC"
+else
+  FROM="origin/$BASE_BRANCH"
+fi
 if [ ! -d "$WT" ]; then
-  git -C "$REPO_DIR" rev-parse --verify -q "origin/$BASE" >/dev/null \
-    || fail_task "Nhánh $BASE chưa có trên origin (planner cần chạy: ahq epic ${BASE#epic/})"
-  if git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$BRANCH"; then
-    git -C "$REPO_DIR" worktree add -q "$WT" "$BRANCH" || fail_task "Không tạo được worktree"
-  else
-    git -C "$REPO_DIR" worktree add -q -b "$BRANCH" "$WT" "origin/$BASE" || fail_task "Không tạo được worktree"
+  repo_lock || fail_task "Không lấy được khóa repo"
+  if [ -z "$EPIC" ]; then
+    git -C "$REPO_DIR" fetch -q origin || { repo_unlock; fail_task "git fetch thất bại"; }
   fi
-  say "Worktree: $WT (nhánh $BRANCH)"
+  git -C "$REPO_DIR" worktree prune 2>/dev/null
+  if git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$BRANCH"; then
+    ERR=$(git -C "$REPO_DIR" worktree add -q "$WT" "$BRANCH" 2>&1)
+  else
+    ERR=$(git -C "$REPO_DIR" worktree add -q -b "$BRANCH" "$WT" "$FROM" 2>&1)
+  fi || { repo_unlock; fail_task "Không tạo được worktree: $ERR"; }
+  repo_unlock
+  say "Worktree: $WT (nhánh $BRANCH, tách từ $FROM)"
 fi
 cd "$WT" || fail_task "Không vào được $WT"
 
 INFO="Task $KEY: $NAME
 Dự án: $PROJECT ($REPO_DIR)
 Task ID: $KEY
-Thư mục làm việc: $WT (git worktree, nhánh $BRANCH, tách từ $BASE)
-PR phải nhắm vào nhánh: $BASE
-Vùng code của task: ${AREA:-không chỉ định, giữ thay đổi gọn trong phạm vi task}
+Thư mục làm việc: $WT (git worktree, nhánh $BRANCH)
+${EPIC:+Nhánh epic: $EPIC (trên máy). Khi bạn chạy ahq finish, nhánh task được tự ghép vào epic.
+}Vùng code của task: ${AREA:-không chỉ định, giữ thay đổi gọn trong phạm vi task}
 Mức tự chủ: $AUTONOMY
 Lệnh test: ${TEST_CMD:-tự tìm trong repo}
-Planner cần nhắn khi xong hoặc khi hỏi: planner-$PROJECT"
+Planner cần nhắn khi hỏi: planner-$PROJECT"
 
 if [ "$MODE" = "resume" ] && [ -n "$SID" ]; then
   PROMPT="Phản hồi cho task của bạn:
@@ -122,9 +131,13 @@ RUN_TURNS=$(printf '%s' "$RESULT" | jq -r '.num_turns // 0' 2>/dev/null)
 RUN=$(jq -nc --arg c "${RUN_COST:-0}" --arg t "${RUN_TURNS:-0}" '{cost: ($c|tonumber? // 0), turns: ($t|tonumber? // 0)}')
 api POST "tasks/$ID/run" "$RUN" >/dev/null || say "Cảnh báo: không ghi được số liệu"
 
-# Worker phải tự chuyển trạng thái (Review / Needs approval / Failed). Nếu chưa thì đánh dấu lỗi.
+# Worker phải tự chuyển trạng thái (finish -> Review / Needs approval / Failed). Nếu chưa thì đánh dấu lỗi.
 STATUS=$(get_task "$ID" | prop status)
-if [ "$STATUS" = "In progress" ]; then
+if [ "$STATUS" = "Review" ]; then
+  # Dev xong: ghép vào epic trên máy ngay (conflict thì trả về worker rebase)
+  merge_into_epic "$ID" 2>&1 | tee -a "$LOGT"
+  STATUS=$(get_task "$ID" | prop status)
+elif [ "$STATUS" = "In progress" ]; then
   if [ "$SUBTYPE" = "error_max_turns" ]; then
     ahq ask "$ID" "Worker hết số lượt ($WORKER_MAX_TURNS) trước khi xong. Cần chia nhỏ task hoặc cho chạy tiếp." >/dev/null
   else
@@ -133,4 +146,11 @@ if [ "$STATUS" = "In progress" ]; then
   STATUS="Needs approval"
 fi
 say "Trạng thái cuối: $STATUS"
+# Chạy dispatcher ngay: task phụ thuộc (hoặc vòng rebase) bắt đầu luôn
+kick 5
+# Tạo hoặc cập nhật PR vào nhánh chính (không merge). Người dùng merge lúc nào cũng được.
+if [ "$STATUS" = "Done" ] && [ "${AUTO_PR:-1}" = 1 ]; then
+  ahq pr "${EPIC:-$KEY}" --project "$PROJECT" 2>&1 | tee -a "$LOGT" \
+    || notify "⚠️ [$PROJECT] Không tạo được PR cho ${EPIC:-$KEY}. Xem $LOGT"
+fi
 sleep 3

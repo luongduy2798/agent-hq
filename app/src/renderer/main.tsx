@@ -9,6 +9,8 @@ import {
   type AppState,
   type BoardSummary,
   CONFIG_FIELDS,
+  type EpicDiff,
+  type EpicInfo,
   type Project,
   type PtyTarget,
   type SystemStatus,
@@ -25,9 +27,10 @@ const api = window.agentHQ;
 const message = (error: unknown) =>
   String((error as Error)?.message ?? error).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 
-type Tab = "board" | "planner" | "workers" | "system" | "settings";
+type Tab = "board" | "epics" | "planner" | "workers" | "system" | "settings";
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "board", label: "Board", icon: "▦" },
+  { id: "epics", label: "Epic", icon: "⑂" },
   { id: "planner", label: "Planner", icon: "✎" },
   { id: "workers", label: "Workers", icon: "⚙" },
   { id: "system", label: "Hệ thống", icon: "◉" },
@@ -93,6 +96,7 @@ function App() {
       </nav>
       <main className="content">
         {tab === "board" && <BoardTab state={state} />}
+        {tab === "epics" && <EpicsTab />}
         {tab === "planner" && <PlannerTab onSystem={() => setTab("system")} />}
         {tab === "workers" && <WorkersTab />}
         {tab === "system" && <SystemTab />}
@@ -156,6 +160,215 @@ function BoardTab({ state }: { state: AppState }) {
         <div className="empty">Chưa đặt Board URL. Vào Cài đặt để nhập AHQ_URL và AHQ_TOKEN.</div>
       )}
       {!ready && state.config.AHQ_URL && <div className="hint">Thiếu AHQ_TOKEN: thông báo và tray sẽ không chạy.</div>}
+    </div>
+  );
+}
+
+// ---------- Epics ----------
+const STATUS_CLASS: Record<string, string> = {
+  Done: "ok",
+  "In progress": "run",
+  Review: "run",
+  Resume: "run",
+  "Needs approval": "warn",
+  Failed: "bad",
+};
+
+function DiffView({ text }: { text: string }) {
+  const lines = text.split("\n");
+  return (
+    <pre className="diff">
+      {lines.map((line, i) => {
+        const kind = line.startsWith("diff --git")
+          ? "file"
+          : line.startsWith("@@")
+            ? "hunk"
+            : line.startsWith("+") && !line.startsWith("+++")
+              ? "add"
+              : line.startsWith("-") && !line.startsWith("---")
+                ? "del"
+                : line.startsWith("+++") || line.startsWith("---") || line.startsWith("index ")
+                  ? "meta"
+                  : "";
+        return (
+          <span key={i} className={kind}>
+            {line}
+            {"\n"}
+          </span>
+        );
+      })}
+    </pre>
+  );
+}
+
+function EpicsTab() {
+  const [epics, setEpics] = useState<EpicInfo[] | null>(null);
+  const [error, setError] = useState("");
+  const [selected, setSelected] = useState("");
+  const [diff, setDiff] = useState<EpicDiff | null>(null);
+  const [diffError, setDiffError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [output, setOutput] = useState("");
+
+  useInterval(() => {
+    api
+      .epics()
+      .then((list) => {
+        setEpics(list);
+        setError("");
+        setSelected((s) => (s && list.some((e) => `${e.project}/${e.epic}` === s) ? s : list[0] ? `${list[0].project}/${list[0].epic}` : ""));
+      })
+      .catch((e) => setError(message(e)));
+  }, 15000);
+
+  const current = epics?.find((e) => `${e.project}/${e.epic}` === selected);
+  const loadDiff = useCallback(() => {
+    if (!current) return;
+    api
+      .epicDiff(current.project, current.epic)
+      .then((d) => {
+        setDiff(d);
+        setDiffError("");
+      })
+      .catch((e) => {
+        setDiff(null);
+        setDiffError(message(e));
+      });
+  }, [current?.project, current?.epic]);
+  useEffect(() => {
+    setDiff(null);
+    setOutput("");
+    loadDiff();
+  }, [selected]);
+  useEffect(() => {
+    // Có task mới ghép vào thì tải lại diff
+    loadDiff();
+  }, [current?.done, current?.files]);
+
+  const act = async (action: "pr" | "open" | "terminal") => {
+    if (!current) return;
+    if (
+      action === "pr" &&
+      !confirm(
+        current.pr
+          ? `Đẩy thay đổi mới nhất của ${current.epic} lên PR?`
+          : `Push ${current.epic} và tạo PR vào ${current.base}? PR không tự merge.`,
+      )
+    )
+      return;
+    setBusy(true);
+    setOutput(action === "pr" ? "Đang push và tạo PR…" : "");
+    try {
+      const result = await api.epicAction(current.project, current.epic, action);
+      if (action === "pr") setOutput(`${result.output}\n[exit ${result.code}]`);
+      else if (result.code !== 0) setOutput(result.output);
+      if (action === "pr") {
+        const list = await api.epics();
+        setEpics(list);
+        loadDiff();
+      }
+    } catch (e) {
+      setOutput(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="page split">
+      <aside className="list">
+        <header className="toolbar drag">
+          <h1>Epic</h1>
+        </header>
+        {error && <div className="notice bad small">{error}</div>}
+        {epics?.length === 0 && <div className="empty small">Chưa có epic nào.</div>}
+        {(epics ?? []).map((e) => {
+          const id = `${e.project}/${e.epic}`;
+          const state = e.open > 0 ? "đang làm" : e.files > 0 ? "dev xong" : "đã merge hết";
+          return (
+            <button key={id} className={id === selected ? "row epic active" : "row epic"} onClick={() => setSelected(id)}>
+              <div className="epic-line">
+                <b>{e.epic.replace(/^epic\//, "")}</b>
+                <span className={`pill ${e.open > 0 ? "run" : e.files > 0 ? "ok" : "muted"}`}>{state}</span>
+              </div>
+              <div className="progress">
+                <span style={{ width: `${e.total ? (e.done / e.total) * 100 : 0}%` }} />
+              </div>
+              <div className="muted small">
+                {e.project} · {e.done}/{e.total} task{e.pr ? " · có PR" : ""}
+              </div>
+            </button>
+          );
+        })}
+      </aside>
+      <section className="detail">
+        {current ? (
+          <>
+            <header className="toolbar drag">
+              <h2>{current.epic}</h2>
+              <span className="muted">
+                {current.project} · {current.files} file khác {current.compare}
+              </span>
+              <div className="grow" />
+              <button disabled={busy || !current.worktree} onClick={() => act("open")}>
+                Mở thư mục
+              </button>
+              <button disabled={busy || !current.worktree} onClick={() => act("terminal")}>
+                Mở Terminal
+              </button>
+              <button className="primary" disabled={busy || !current.local || (current.files === 0 && !current.pr)} onClick={() => act("pr")}>
+                {current.pr ? "Đẩy cập nhật PR" : "Tạo PR"}
+              </button>
+            </header>
+            <div className="epic-body">
+              <div className="epic-meta">
+                {current.pr && (
+                  <p>
+                    PR:{" "}
+                    <a href={current.pr} target="_blank" rel="noreferrer">
+                      {current.pr}
+                    </a>
+                  </p>
+                )}
+                {current.worktree && (
+                  <p className="muted">
+                    Thư mục kiểm tra: <code>{current.worktree}</code>
+                  </p>
+                )}
+                <div className="task-chips">
+                  {current.tasks.map((t) => (
+                    <span key={t.key} className={`chip ${STATUS_CLASS[t.status] ?? ""}`} title={t.status}>
+                      <b>{t.key}</b> {t.name}
+                    </span>
+                  ))}
+                </div>
+                {output && <pre className="output">{output}</pre>}
+              </div>
+              {diffError ? (
+                <div className="empty">{diffError}</div>
+              ) : !diff ? (
+                <div className="empty">Đang tải diff…</div>
+              ) : !diff.stat ? (
+                <div className="empty">Không có thay đổi nào chưa vào {current.compare}.</div>
+              ) : (
+                <>
+                  <pre className="output stat">{diff.stat}</pre>
+                  {diff.log && (
+                    <details className="commits">
+                      <summary>Commit</summary>
+                      <pre className="output">{diff.log}</pre>
+                    </details>
+                  )}
+                  <DiffView text={diff.diff} />
+                  {diff.truncated && <p className="muted">Diff quá dài, chỉ hiện 400KB đầu. Mở thư mục để xem đầy đủ.</p>}
+                </>
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="empty">{epics === null ? "Đang tải…" : "Chọn một epic."}</div>
+        )}
+      </section>
     </div>
   );
 }

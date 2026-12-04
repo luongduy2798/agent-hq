@@ -3,16 +3,22 @@
 #  1. Mở khóa task Waiting khi các task phụ thuộc đã Done
 #  2. Báo Telegram nếu câu hỏi chờ quá lâu chưa ai xử lý
 #  3. Chạy worker cho task Resume rồi Ready (tối đa MAX_WORKERS)
-#  4. Dọn worktree của task đã Done/Cancelled
+#  4. Dọn worktree (và nhánh task đã ghép vào epic) của task Done/Cancelled
+# Được gọi bởi launchd và bởi kick (ngay khi task đổi trạng thái).
 HQ="$(cd "$(dirname "$0")" && pwd)"
 source "$HQ/lib/common.sh"
 [ -n "$AHQ_URL" ] || { log "Chưa có AHQ_URL"; exit 0; }
 export AHQ_ACTOR=dispatcher
 
 LOCK="$HQ/state/dispatch.lock"
+AGAIN="$HQ/state/dispatch.again"
 find "$HQ/state" -maxdepth 1 -name dispatch.lock -mmin +15 -exec rmdir {} \; 2>/dev/null
-mkdir "$LOCK" 2>/dev/null || exit 0
+# Lượt khác đang chạy: để lại cờ, lượt đó sẽ chạy thêm một vòng khi xong
+mkdir "$LOCK" 2>/dev/null || { touch "$AGAIN"; exit 0; }
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+
+for round in 1 2 3; do
+rm -f "$AGAIN"
 
 WS="workers"
 tmux has-session -t "$WS" 2>/dev/null || \
@@ -76,12 +82,24 @@ for f in "$HQ"/state/T-*.id; do
       p=$(printf '%s' "$page" | prop project)
       if project_names | grep -qx "${p:-$(project_names | head -n1)}"; then
         load_project "$p"
-        [ -d "$HQ/worktrees/$key" ] && git -C "$REPO_DIR" worktree remove --force "$HQ/worktrees/$key" 2>/dev/null
+        br=$(printf '%s' "$page" | prop branch)
+        ep=$(printf '%s' "$page" | prop epic)
+        if repo_lock; then
+          [ -d "$HQ/worktrees/$key" ] && git -C "$REPO_DIR" worktree remove --force "$HQ/worktrees/$key" 2>/dev/null
+          # Nhánh task đã squash vào epic thì xóa. Task không có epic: giữ nhánh (đó là kết quả).
+          if [ -n "$ep" ] && [ -n "$br" ] && [ "$s" = Done ]; then
+            git -C "$REPO_DIR" branch -D -q "$br" 2>/dev/null
+          fi
+          repo_unlock
+        fi
       fi
       rm -f "$f"; log "$key dọn worktree ($s)" ;;
   esac
 done
 for p in $(project_names); do
   load_project "$p"; git -C "$REPO_DIR" worktree prune 2>/dev/null
+done
+
+[ -f "$AGAIN" ] || break
 done
 exit 0

@@ -20,8 +20,8 @@ SIDF="$HQ/state/planner-$PROJECT.sid"
 SYS="Bạn là planner trực của dự án $PROJECT (session tên planner-$PROJECT), thuộc hệ thống agent-hq.
 - Thư mục hiện tại là worktree chỉ đọc của $BASE_BRANCH. Không sửa code ở đây: code do worker làm. Lấy code mới nhất: git fetch -q origin && git checkout -q --detach origin/$BASE_BRANCH
 - Kế hoạch và quyết định đã chốt: $PLAN. Đọc khi bắt đầu, cập nhật sau mỗi quyết định.
-- Quản lý task bằng lệnh ahq (ahq help). Skill: ahq-plan (lập kế hoạch), ahq-answer (câu hỏi của worker), ahq-review (review và merge PR), ahq-status (tình hình).
-- Tin nhắn từ worker: câu hỏi thì dùng ahq-answer, báo xong PR thì dùng ahq-review.
+- Quản lý task bằng lệnh ahq (ahq help). Skill: ahq-plan (lập kế hoạch), ahq-answer (câu hỏi của worker), ahq-review (kiểm tra epic, tạo PR khi người dùng bảo), ahq-status (tình hình).
+- Tin nhắn từ worker là câu hỏi: dùng ahq-answer. Task xong được hệ thống tự ghép vào nhánh epic trên máy, bạn không cần review từng task.
 - Người dùng thường đọc trên điện thoại: trả lời ngắn, nêu việc cần họ quyết định trước."
 
 while true; do

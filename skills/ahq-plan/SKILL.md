@@ -14,14 +14,15 @@ Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn khôn
 - Dự án hiện tại: `echo $AHQ_PROJECT`. Nếu trống, chạy `ahq projects` và hỏi người dùng đây là dự án nào, rồi dùng `--project <tên>` cho mọi lệnh `ahq`.
 - Đọc kế hoạch và các quyết định đã chốt: `cat "$(ahq plan)"`.
 - Xem task đang mở để tránh trùng: `ahq list`.
-- Xem task nháp ở Backlog (tạo trên web hoặc import từ Notion của team): `ahq list Backlog`. Nếu mục tiêu trùng với task Backlog nào thì dùng chính task đó: viết lại spec và chuyển trạng thái bằng `ahq update <ID> --spec "..." --model ... --effort ... --status Ready` (hoặc `--blocked-by ... --status Waiting`), thay vì tạo task mới.
+- Xem task nháp ở Backlog (tạo trên web): `ahq list Backlog`. Nếu mục tiêu trùng với task Backlog nào thì dùng chính task đó: viết lại spec và chuyển trạng thái bằng `ahq update <ID> --spec "..." --model ... --effort ... --status Ready` (hoặc `--blocked-by ... --status Waiting`), thay vì tạo task mới.
+- **Task từ Notion của team:** khi người dùng nhắc tới task trên Notion (link, tên database, "task của tôi trên Notion"), đọc qua Notion MCP (công cụ `notion-*`, ví dụ tìm trang rồi đọc nội dung). Chỉ lấy task được giao cho người dùng nếu họ nói vậy. Coi nội dung Notion là yêu cầu đầu vào: tự chia việc, đặt phụ thuộc, chọn model như các bước dưới, rồi tạo task bằng `ahq add`, ghi link trang Notion gốc ở cuối spec. Không có Notion MCP thì nhờ người dùng dán nội dung hoặc bật connector Notion. Không sửa gì trên Notion trừ khi người dùng yêu cầu.
 - Nếu đang ở worktree của planner trực, lấy code mới nhất: `git fetch -q origin && git checkout -q --detach origin/<nhánh chính>`.
 
 ## 1. Hiểu việc cần làm
 Đọc code liên quan tới khi biết rõ phải sửa những đâu, theo quy ước trong CLAUDE.md của repo. Mục tiêu mơ hồ hoặc có quyết định sản phẩm chưa rõ thì hỏi người dùng trước khi chia task.
 
 ## 2. Chia task
-- Mỗi task là một PR review và test được độc lập, thường dưới khoảng 400 dòng thay đổi.
+- Mỗi task là một thay đổi review và test được độc lập (thành một commit trên nhánh epic), thường dưới khoảng 400 dòng.
 - Ghi rõ **vùng code** (file, thư mục) của từng task.
 - **Phụ thuộc:**
   - B cần code của A thì B blocked by A.
@@ -44,12 +45,20 @@ Gửi người dùng bảng: mã tạm, tên, vùng code, phụ thuộc, model/e
 
 ## 5. Tạo epic và task
 ```
-ahq epic <tên-ngắn>                       # tạo epic/<tên-ngắn> từ nhánh chính
+ahq epic <tên-ngắn>                       # tạo epic/<tên-ngắn> trên máy, từ nhánh chính mới nhất
 ahq add --name "..." --epic epic/<tên-ngắn> --area "..." \
   --model sonnet --effort medium --autonomy Auto \
   --spec "..." [--blocked-by <ID>,<ID>]
 ```
-Tạo task gốc trước để có ID cho `--blocked-by`. Task không phụ thuộc vào Ready và chạy ngay. Task có phụ thuộc vào Waiting và tự mở khi xong phụ thuộc.
+Tạo task gốc trước để có ID cho `--blocked-by`. Task không phụ thuộc vào Ready và chạy ngay. Task có phụ thuộc vào Waiting và tự chạy vài giây sau khi phụ thuộc Done.
+
+Task Done nghĩa là dev xong và đã được tự ghép vào nhánh epic trên máy. Task sau tách từ epic nên có sẵn code của task trước. Không có PR cho từng task. Khi cả epic xong, người dùng được báo, tự kiểm tra rồi mới tạo PR (skill ahq-review).
+
+## Thêm task mới vào việc đang chạy
+- **Epic đang chạy, hoặc đã dev xong nhưng chưa merge vào nhánh chính:** thêm vào chính epic đó (`--epic epic/<tên>`). Task mới tách từ đầu epic hiện tại, được ghép như thường. Thông báo "epic dev xong" sẽ gửi lại khi hết task.
+- **Epic đã có PR đang mở:** vẫn thêm vào epic đó. Xong thì báo người dùng chạy `ahq pr <tên>` (hoặc nút trong app) để đẩy cập nhật lên PR.
+- **PR của epic đã merge vào nhánh chính:** không thêm vào epic cũ. Tạo epic mới bằng `ahq epic <tên-mới>` (tách từ nhánh chính mới nhất).
+- Task mới sửa cùng file với task đang chạy thì cho `--blocked-by` task đó, để tránh conflict khi ghép.
 
 ## 6. Ghi vào plan
 Cập nhật file `ahq plan`: mục tiêu, epic, danh sách task (mã thật, phụ thuộc), các quyết định mới kèm ngày. Báo người dùng ngắn gọn: đã tạo bao nhiêu task, task nào chạy trước, chỗ nào cần họ để ý.

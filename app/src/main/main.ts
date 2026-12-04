@@ -7,9 +7,16 @@ import {
   type IpcMainInvokeEvent,
   shell,
 } from "electron";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type Action, CONFIG_FIELDS, type Project } from "../shared/types";
+import {
+  type Action,
+  CONFIG_FIELDS,
+  type EpicAction,
+  type EpicInfo,
+  type Project,
+} from "../shared/types";
 import {
   attachBoard,
   currentSummary,
@@ -21,7 +28,11 @@ import {
 } from "./board";
 import {
   appState,
+  epicDiff,
+  epicPr,
+  epicWorktree,
   hqDir,
+  listEpics,
   isHq,
   readLog,
   run,
@@ -198,6 +209,25 @@ function registerIpc() {
     "board:summary",
     guard(async () => currentSummary() ?? (await fetchSummary())),
   );
+  ipcMain.handle("epics:list", guard(() => listEpics()));
+  ipcMain.handle(
+    "epics:diff",
+    guard((_e, project: string, epic: string) => epicDiff(String(project), String(epic))),
+  );
+  ipcMain.handle(
+    "epics:action",
+    guard(async (_e, project: string, epic: string, action: EpicAction) => {
+      if (action === "pr") return epicPr(String(project), String(epic));
+      const dir = epicWorktree(String(epic));
+      if (!existsSync(dir)) throw new Error(`Chưa có worktree ${dir}`);
+      if (action === "open") {
+        const error = await shell.openPath(dir);
+        return { code: error ? 1 : 0, output: error || dir };
+      }
+      if (action === "terminal") return run("open", ["-a", "Terminal", dir]);
+      throw new Error("Không rõ thao tác");
+    }),
+  );
   on("board:bounds", setBoardBounds);
   on("board:reload", reloadBoard);
   on("board:external", openBoardExternal);
@@ -212,6 +242,31 @@ function registerIpc() {
   on("pty:kill", killTerminal);
 }
 
+// Báo khi một epic hết task đang làm (dev xong). Lần quét đầu chỉ ghi nhận, không báo.
+let epicsSeen: Map<string, number> | null = null;
+async function watchEpics() {
+  let epics: EpicInfo[];
+  try {
+    epics = await listEpics();
+  } catch {
+    return;
+  }
+  const next = new Map(epics.map((e) => [`${e.project}/${e.epic}`, e.open]));
+  if (epicsSeen && Notification.isSupported())
+    for (const e of epics) {
+      const before = epicsSeen.get(`${e.project}/${e.epic}`);
+      if (e.open === 0 && e.total > 0 && before !== undefined && before > 0) {
+        const note = new Notification({
+          title: `${e.epic} dev xong`,
+          body: `[${e.project}] ${e.done}/${e.total} task. ${e.pr ? "PR đã sẵn, merge khi bạn muốn." : "Kiểm tra rồi tạo PR."}`,
+        });
+        note.on("click", () => show("epics"));
+        note.show();
+      }
+    }
+  epicsSeen = next;
+}
+
 app.whenReady().then(() => {
   app.setName("Agent HQ");
   registerIpc();
@@ -222,6 +277,8 @@ app.whenReady().then(() => {
     action: (action) => void trayAction(action),
   });
   refreshSummary = tick;
+  void watchEpics();
+  setInterval(() => void watchEpics(), 30000);
 });
 
 app.on("second-instance", () => show());

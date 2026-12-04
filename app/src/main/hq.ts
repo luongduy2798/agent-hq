@@ -14,6 +14,8 @@ import {
   type ActionResult,
   type AppState,
   CONFIG_FIELDS,
+  type EpicDiff,
+  type EpicInfo,
   type Project,
   type SystemStatus,
   type WorkerLog,
@@ -315,4 +317,66 @@ export function readLog(key: string) {
   if (!existsSync(file)) return "";
   const text = readFileSync(file, "utf8");
   return text.length > 200000 ? text.slice(-200000) : text;
+}
+
+// ---------- Epics ----------
+const NAME = /^[\w.-]{1,80}$/;
+function projectFor(name: string) {
+  const project = readProjects().find((p) => p.name === name);
+  if (!project) throw new Error(`Không có dự án ${name} trong projects.conf`);
+  return { ...project, repo: project.path.replace(/^~(?=\/|$)/, homedir()) };
+}
+function epicName(epic: string) {
+  const name = epic.replace(/^epic\//, "");
+  if (!NAME.test(name)) throw new Error("Tên epic không hợp lệ");
+  return name;
+}
+export const epicWorktree = (epic: string) =>
+  join(hqDir(), "worktrees", `epic-${epicName(epic)}`);
+
+export async function listEpics(): Promise<EpicInfo[]> {
+  const all: EpicInfo[] = [];
+  for (const project of readProjects()) {
+    const result = await run("/bin/bash", [join(hqDir(), "bin/ahq"), "epics", "--project", project.name], {
+      timeout: 30000,
+    });
+    if (result.code !== 0) throw new Error(result.output || `ahq epics lỗi (${project.name})`);
+    const start = result.output.indexOf("[");
+    if (start >= 0) all.push(...(JSON.parse(result.output.slice(start)) as EpicInfo[]));
+  }
+  // Epic còn việc lên đầu, rồi epic còn thay đổi chưa merge, cuối cùng epic đã merge hết
+  const rank = (e: EpicInfo) => (e.open > 0 ? 0 : e.files > 0 ? 1 : 2);
+  return all.sort((a, b) => rank(a) - rank(b) || a.epic.localeCompare(b.epic));
+}
+
+const DIFF_LIMIT = 400 * 1024;
+export async function epicDiff(projectName: string, epic: string): Promise<EpicDiff> {
+  const project = projectFor(projectName);
+  const name = epicName(epic);
+  const branch = project.branch || "main";
+  const remote = await run("git", ["-C", project.repo, "show-ref", "--verify", "-q", `refs/remotes/origin/${branch}`]);
+  const base = remote.code === 0 ? `origin/${branch}` : branch;
+  // Nhánh epic trên máy; chưa có thì xem bản trên origin (epic tạo theo luồng cũ)
+  const local = await run("git", ["-C", project.repo, "show-ref", "--verify", "-q", `refs/heads/epic/${name}`]);
+  const head = local.code === 0 ? `epic/${name}` : `origin/epic/${name}`;
+  const range = `${base}...${head}`;
+  const [stat, diff, log] = await Promise.all([
+    run("git", ["-C", project.repo, "diff", "--stat", "--stat-width=120", range]),
+    run("git", ["-C", project.repo, "diff", range], { timeout: 30000 }),
+    run("git", ["-C", project.repo, "log", "--oneline", "--no-merges", "-n", "40", `${base}..${head}`]),
+  ]);
+  if (stat.code !== 0) throw new Error(stat.output || `Không đọc được epic/${name}`);
+  return {
+    stat: stat.output,
+    diff: diff.output.slice(0, DIFF_LIMIT),
+    truncated: diff.output.length > DIFF_LIMIT,
+    log: log.output,
+  };
+}
+
+export function epicPr(projectName: string, epic: string) {
+  projectFor(projectName);
+  return run("/bin/bash", [join(hqDir(), "bin/ahq"), "pr", epicName(epic), "--project", projectName], {
+    timeout: 180000,
+  });
 }

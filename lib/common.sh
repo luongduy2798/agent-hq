@@ -107,6 +107,168 @@ set_status() {
   else update_task "$1" "$(kv status "$2")"; fi
 }
 
+# ---------- Git trên máy: khóa repo, epic, ghép task ----------
+# macOS không có flock: khóa bằng mkdir, ghi PID chủ khóa để gỡ khóa của tiến trình đã chết.
+# Mọi thao tác ghi lên repo (fetch, tạo nhánh, worktree add/remove, merge) chạy trong khóa.
+REPO_LOCK_DEPTH=0
+repo_lock() {
+  local dir="$HQ/state/lock-$PROJECT" i=0 owner
+  if [ "$REPO_LOCK_DEPTH" -gt 0 ]; then REPO_LOCK_DEPTH=$((REPO_LOCK_DEPTH + 1)); return 0; fi
+  until mkdir "$dir" 2>/dev/null; do
+    owner=$(cat "$dir/pid" 2>/dev/null)
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+      rm -rf "$dir"; continue
+    fi
+    # Thư mục khóa không có PID (vừa tạo, hoặc hỏng) quá 10 phút thì gỡ
+    [ -z "$owner" ] && find "$HQ/state" -maxdepth 1 -name "lock-$PROJECT" -mmin +10 -exec rm -rf {} + 2>/dev/null
+    i=$((i + 1))
+    [ "$i" -ge 240 ] && { echo "Chờ khóa repo $PROJECT quá 2 phút" >&2; return 1; }
+    sleep 0.5
+  done
+  echo $$ > "$dir/pid"
+  REPO_LOCK_DEPTH=1
+}
+repo_unlock() {
+  [ "$REPO_LOCK_DEPTH" -gt 0 ] || return 0
+  REPO_LOCK_DEPTH=$((REPO_LOCK_DEPTH - 1))
+  [ "$REPO_LOCK_DEPTH" -eq 0 ] && rm -rf "$HQ/state/lock-$PROJECT"
+  return 0
+}
+
+# Worktree tích hợp của epic (đang checkout epic/<tên>). Người dùng kiểm tra kết quả ở đây.
+epic_wt() { printf '%s/worktrees/epic-%s' "$HQ" "${1#epic/}"; }
+
+# ensure_epic TÊN: có nhánh epic/<tên> trên máy và worktree tích hợp. Chỉ fetch khi tạo mới.
+ensure_epic() {
+  local name="${1#epic/}" wt err
+  case "$name" in ''|*[!A-Za-z0-9._-]*) echo "Tên epic không hợp lệ: $1" >&2; return 1 ;; esac
+  wt=$(epic_wt "$name")
+  repo_lock || return 1
+  if ! git -C "$REPO_DIR" show-ref --verify -q "refs/heads/epic/$name"; then
+    if ! git -C "$REPO_DIR" fetch -q origin; then
+      repo_unlock; echo "git fetch thất bại" >&2; return 1
+    fi
+    if git -C "$REPO_DIR" show-ref --verify -q "refs/remotes/origin/epic/$name"; then
+      err=$(git -C "$REPO_DIR" branch -q "epic/$name" "origin/epic/$name" 2>&1)
+    else
+      err=$(git -C "$REPO_DIR" branch -q --no-track "epic/$name" "origin/$BASE_BRANCH" 2>&1)
+    fi || { repo_unlock; echo "Không tạo được nhánh epic/$name: $err" >&2; return 1; }
+    log "[$PROJECT] tạo epic/$name trên máy"
+  fi
+  if [ ! -d "$wt" ]; then
+    git -C "$REPO_DIR" worktree prune 2>/dev/null
+    if ! err=$(git -C "$REPO_DIR" worktree add -q "$wt" "epic/$name" 2>&1); then
+      repo_unlock
+      echo "Không tạo được worktree $wt: $err (nếu bạn đang checkout epic/$name ở thư mục repo, hãy chuyển sang nhánh khác)" >&2
+      return 1
+    fi
+  fi
+  repo_unlock
+}
+
+# kick [GIÂY_CHỜ]: chạy dispatcher ngay (nền) để task tiếp theo không phải chờ tới lượt launchd.
+# Worker gọi kèm thời gian chờ để cửa sổ tmux của nó đóng trước (không chiếm chỗ).
+kick() {
+  [ -n "$AHQ_NO_KICK$AHQ_DRY_RUN" ] && return 0
+  ( nohup /bin/bash -c 'sleep "$1"; exec /bin/bash "$2"' kick "${1:-0}" "$HQ/dispatcher.sh" >/dev/null 2>&1 & ) >/dev/null 2>&1
+  return 0
+}
+
+# epic_check_done DỰ_ÁN EPIC: hết task mở trong epic thì báo người dùng (một lần cho mỗi đợt)
+epic_check_done() {
+  local proj="$1" epic="$2" name flag left list
+  name="${epic#epic/}"; flag="$HQ/state/epic-$proj-$name.done"
+  list=$(api GET "tasks?project=$(uri "$proj")") || return 0
+  left=$(printf '%s' "$list" | jq --arg e "$epic" '[.[] | select(.epic == $e) | select(.status != "Done" and .status != "Cancelled")] | length')
+  if [ "$left" = "0" ]; then
+    [ -f "$flag" ] && return 0
+    touch "$flag"
+    log "[$proj] $epic dev xong"
+    if [ "${AUTO_PR:-1}" = 1 ]; then
+      notify "✅ [$proj] $epic dev xong, PR vào $BASE_BRANCH đã sẵn (chưa merge). Kiểm tra ở tab Epic trong app hoặc $(epic_wt "$name"), merge khi bạn muốn."
+    else
+      notify "✅ [$proj] $epic dev xong. Kiểm tra ở $(epic_wt "$name") (hoặc tab Epic trong app), rồi tạo PR: ahq pr $name --project $proj"
+    fi
+  else
+    rm -f "$flag"
+  fi
+}
+
+# merge_into_epic ID: squash-merge nhánh task vào epic/<x> trên máy và tự đổi trạng thái task.
+# Trả 0 khi Done, 2 khi trả về worker hoặc cần người xem, 1 khi lỗi.
+merge_into_epic() {
+  local id key task name epic branch proj ename wt twt summary sha n err
+  id=$(norm_id "$1"); key=$(task_key "$id")
+  task=$(get_task "$id") || return 1
+  name=$(printf '%s' "$task" | prop name)
+  epic=$(printf '%s' "$task" | prop epic)
+  branch=$(printf '%s' "$task" | prop branch)
+  proj=$(printf '%s' "$task" | prop project)
+  load_project "$proj"
+  twt="$HQ/worktrees/$key"
+  summary=$(cat "$HQ/state/$key.summary" 2>/dev/null)
+
+  [ -n "$branch" ] && git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$branch" \
+    || { echo "$key: không thấy nhánh '$branch' trên máy" >&2; return 1; }
+  if [ -d "$twt" ] && [ -n "$(git -C "$twt" status --porcelain)" ]; then
+    update_task "$id" "$(kv answer "Worktree còn thay đổi chưa commit. Commit hết (git add -A && git commit -m ...), rồi chạy lại: ahq finish $key \"tóm tắt\"")" "$(kv status Resume)"
+    echo "$key còn thay đổi chưa commit -> Resume"; return 2
+  fi
+  if [ -z "$epic" ]; then
+    set_status "$id" Done
+    echo "$key xong trên nhánh $branch (không có epic). Tạo PR: ahq pr $key"; return 0
+  fi
+
+  ename="${epic#epic/}"
+  ensure_epic "$ename" || return 1
+  wt=$(epic_wt "$ename")
+  if [ -z "$(git -C "$REPO_DIR" rev-list "epic/$ename..$branch" 2>/dev/null)" ]; then
+    update_task "$id" "$(kv question "Nhánh $branch không có commit nào mới so với epic/$ename. Worker chưa commit, hoặc task không cần sửa gì? Xem log rồi: ahq merge $key / ahq answer $key \"...\"")" \
+      "$(kv status "Needs approval")" "$(kvb escalated false)"
+    echo "$key không có commit mới -> Needs approval"; return 2
+  fi
+
+  repo_lock || return 1
+  if [ -n "$(git -C "$wt" status --porcelain --untracked-files=no)" ]; then
+    repo_unlock
+    update_task "$id" "$(kv question "Worktree epic $wt đang có thay đổi chưa commit (có thể do sửa tay), nên chưa ghép $key. Commit hoặc bỏ các thay đổi đó rồi chạy: ahq merge $key")" \
+      "$(kv status "Needs approval")" "$(kvb escalated false)"
+    echo "$key: worktree epic chưa sạch -> Needs approval"; return 2
+  fi
+  if git -C "$wt" merge --squash -q "$branch" >/dev/null 2>&1; then
+    if ! git -C "$wt" diff --cached --quiet; then
+      if ! err=$(git -C "$wt" commit -q -m "$key: $name" ${summary:+-m "$summary"} 2>&1); then
+        git -C "$wt" reset -q --hard HEAD
+        repo_unlock; echo "$key: commit vào epic thất bại: $err" >&2; return 1
+      fi
+    fi
+    sha=$(git -C "$wt" rev-parse --short HEAD)
+    repo_unlock
+    rm -f "$HQ/state/$key.summary" "$HQ/state/$key.conflicts"
+    set_status "$id" Done
+    log "$key ghép vào epic/$ename ($sha)"
+    echo "$key đã ghép vào epic/$ename ($sha) -> Done"
+    epic_check_done "$proj" "$epic"
+    return 0
+  fi
+
+  # Conflict: trả worktree epic về như cũ (trước đó đã sạch)
+  git -C "$wt" reset -q --hard HEAD
+  repo_unlock
+  n=$(( $(cat "$HQ/state/$key.conflicts" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$HQ/state/$key.conflicts"
+  if [ "$n" -gt 2 ]; then
+    update_task "$id" "$(kv question "Ghép $key vào epic/$ename bị conflict $n lần. Sửa tay trong $twt (rebase lên epic/$ename) rồi chạy: ahq merge $key")" \
+      "$(kv status "Needs approval")" "$(kvb escalated false)"
+    echo "$key conflict lần $n -> Needs approval"
+  else
+    update_task "$id" "$(kv answer "Ghép vào epic/$ename bị conflict vì task khác đã ghép trước. Rebase lên epic mới nhất: git rebase epic/$ename, giải quyết conflict, chạy lại test, commit, rồi chạy: ahq finish $key \"tóm tắt\"")" \
+      "$(kv status Resume)"
+    echo "$key conflict -> Resume (rebase lên epic/$ename)"
+  fi
+  return 2
+}
+
 # ---------- Telegram ----------
 notify() {
   if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then

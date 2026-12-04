@@ -24,6 +24,10 @@ const api: AgentHQApi = {
   workerLogs: () => ipcRenderer.invoke("workers:logs"),
   readLog: (key) => ipcRenderer.invoke("workers:read", key),
   boardSummary: () => ipcRenderer.invoke("board:summary"),
+  epics: () => ipcRenderer.invoke("epics:list"),
+  epicDiff: (project, epic) => ipcRenderer.invoke("epics:diff", project, epic),
+  epicAction: (project, epic, action) =>
+    ipcRenderer.invoke("epics:action", project, epic, action),
   boardBounds: (bounds) => ipcRenderer.send("board:bounds", bounds),
   boardReload: () => ipcRenderer.send("board:reload"),
   boardOpenExternal: () => ipcRenderer.send("board:external"),

@@ -4,18 +4,18 @@ Hệ thống agent chạy tự động trên Mac, dùng được cho nhiều d�
 
 | Thành phần | Là gì | Model |
 |---|---|---|
-| **Planner** (mỗi dự án một) | Session Claude Code trực trong tmux, nắm code và kế hoạch. Lập kế hoạch, tạo task, trả lời worker, review và merge vào nhánh epic | Opus |
-| **Dispatcher** | Script do launchd chạy mỗi 2 phút. Mở khóa task đã hết phụ thuộc, mở worker, báo câu hỏi tồn đọng, dọn worktree | Không dùng model |
-| **Worker** (mỗi task một) | `claude -p` trong git worktree riêng. Code, chạy test, mở PR vào nhánh epic, hoặc dừng lại hỏi | Planner chọn theo từng task |
-| **Board** ([agent-hq-board](https://github.com/luongduy2798/agent-hq-board)) | Service riêng (SQLite + web kanban), chạy trên Ubuntu hoặc local. Lưu trạng thái, phụ thuộc, câu hỏi, PR, chi phí. Import được task từ Notion của team | Không dùng model |
-| **Bạn** | Giao mục tiêu, trả lời câu hỏi planner không tự quyết được, duyệt PR cuối từ nhánh epic vào nhánh chính | |
+| **Planner** (mỗi dự án một) | Session Claude Code trực trong tmux, nắm code và kế hoạch. Lập kế hoạch, tạo task, trả lời worker, kiểm tra epic khi bạn yêu cầu | Opus |
+| **Dispatcher** | Script do launchd chạy mỗi 2 phút, và chạy ngay mỗi khi task đổi trạng thái. Mở khóa task đã hết phụ thuộc, mở worker, báo câu hỏi tồn đọng, dọn worktree | Không dùng model |
+| **Worker** (mỗi task một) | `claude -p` trong git worktree riêng. Code, chạy test, commit, `ahq finish`, rồi được tự ghép vào nhánh epic trên máy. Hoặc dừng lại hỏi | Planner chọn theo từng task |
+| **Board** ([agent-hq-board](https://github.com/luongduy2798/agent-hq-board)) | Service riêng (SQLite + web kanban), chạy trên Ubuntu hoặc local. Lưu trạng thái, phụ thuộc, câu hỏi, PR, chi phí. | Không dùng model |
+| **Bạn** | Giao mục tiêu, trả lời câu hỏi planner không tự quyết được, kiểm tra epic khi dev xong rồi tạo PR vào nhánh chính | |
 
 ```
 Bạn ──/ahq-plan──▶ Planner ──ahq add──▶ Board (Ready / Waiting)
                        ▲                        │ dispatcher (launchd)
-         hỏi / báo PR  │                        ▼
-                       └──────── Worker (worktree) ──▶ PR vào epic/*
-Planner: /ahq-review ──ahq merge──▶ epic/*   ...xong epic ──▶ PR vào main ──▶ Bạn duyệt
+               hỏi     │                        ▼
+                       └──────── Worker (worktree) ──ahq finish──▶ tự ghép vào epic/* trên máy ──▶ Done ──▶ task sau chạy ngay
+Xong cả epic ──▶ báo bạn ──▶ bạn kiểm tra (tab Epic trong app) ──▶ ahq pr <epic> ──▶ PR vào main
 ```
 
 ## Skill (cài vào `~/.claude/skills/`, dùng được trong mọi session Claude Code)
@@ -23,14 +23,14 @@ Planner: /ahq-review ──ahq merge──▶ epic/*   ...xong epic ──▶ PR
 |---|---|
 | `/ahq-plan <mục tiêu>` | Lập kế hoạch: đọc code, chia task, phụ thuộc, chọn model/effort, tạo epic và task |
 | `/ahq-answer [mã]` | Xử lý câu hỏi của worker: tự trả lời hoặc báo bạn |
-| `/ahq-review [mã]` | Review PR của worker, merge vào epic hoặc trả về sửa, mở PR cuối khi epic xong |
+| `/ahq-review [epic]` | Kiểm tra kết quả epic, trả task về sửa, tạo PR vào nhánh chính khi bạn bảo |
 | `/ahq-status` | Xem tình hình, xử lý task lỗi hoặc kẹt |
 | `ahq-work` | Quy trình của worker (tự nạp cho mọi worker) |
 | `/ahq-setup [install\|add-project\|check]` | Cài đặt, thêm dự án, kiểm tra lỗi |
 
 Planner trực tự dùng các skill khi nhận tin nhắn của worker. Bạn cũng gọi được skill trong bất kỳ session Claude Code nào mở trong repo, ví dụ để lập kế hoạch ngay ở máy mình. Kế hoạch lưu ở `plans/<dự án>.md`, nên session nào đọc vào cũng nắm được.
 
-Chỉ để **một planner trực** cho mỗi dự án nhận tin của worker và merge. Session bạn tự mở thì dùng để lập kế hoạch và xem tình hình.
+Chỉ để **một planner trực** cho mỗi dự án nhận câu hỏi của worker. Session bạn tự mở thì dùng để lập kế hoạch và xem tình hình.
 
 ## Cài đặt
 Cách nhanh: đặt thư mục ở `~/agent-hq`, mở Terminal, rồi chạy `cd ~/agent-hq && claude`. Gõ `/ahq-setup` (nếu skill chưa được cài thì nói "đọc skills/ahq-setup/SKILL.md và cài đặt giúp tôi"). Claude Code làm từng bước và hỏi bạn token khi cần.
@@ -54,9 +54,10 @@ Cài tay:
 | Giao mục tiêu | `tmux attach -t planner`, chọn cửa sổ dự án, rồi `/ahq-plan làm đăng nhập Google` |
 | Xem tình hình | Mở board trên web (`ahq open`), hỏi planner, `/ahq-status`, hoặc `ahq list --all` |
 | Trả lời câu hỏi (Telegram báo) | Trả lời ngay trên board, nhắn planner của dự án đó, hoặc `ahq answer T-12 "..."` |
-| Lấy task từ Notion của team | Nút **Import Notion** trên board, hoặc `ahq import-notion --db <link> --people-prop Assignee --person-email <email>`. Task vào Backlog, rồi `/ahq-plan` để planner viết spec |
+| Lấy task từ Notion của team | Nhắn planner, ví dụ `/ahq-plan làm các task của tôi trong <link database Notion>`. Planner đọc qua Notion MCP (cần bật connector Notion cho Claude Code), tự chia việc, phụ thuộc, model rồi tạo task |
 | Xem worker | `tmux attach -t workers`; log: `tail -f ~/agent-hq/logs/T-<số>.log` |
-| Duyệt kết quả | PR từ `epic/<tên>` vào nhánh chính trên GitHub |
+| Kiểm tra kết quả | Tab **Epic** trong app (diff, mở thư mục), hoặc thư mục `worktrees/epic-<tên>`. Xong thì `ahq pr <tên>` (hoặc nút Tạo PR) để tạo PR vào nhánh chính |
+| Thêm task vào epic đang làm | `/ahq-plan` như thường: planner thêm vào epic chưa merge. Epic đã có PR thì chạy lại `ahq pr <tên>` để cập nhật PR |
 | Thêm dự án | Thêm dòng vào `projects.conf`, rồi `./install.sh` |
 | Planner hội thoại mới | `rm state/planner-<dự án>.sid`, thoát planner (nó tự mở lại). Kế hoạch vẫn giữ |
 | Dừng / chạy lại | `./stop.sh` / `./start.sh` |
@@ -85,18 +86,21 @@ Mở file .dmg rồi kéo **Agent HQ** vào Applications. App ký ad-hoc, nên l
 
 ## Vòng đời task
 ```
-Backlog ─(planner viết spec)─▶ Waiting ─(phụ thuộc Done)─▶ Ready ─▶ In progress ─▶ Review ─ahq merge─▶ Done
-                                                                            │             └─ahq reject─▶ Resume
+Backlog ─(planner viết spec)─▶ Waiting ─(phụ thuộc Done)─▶ Ready ─▶ In progress ─ahq finish─▶ Review ─(tự ghép vào epic)─▶ Done
+                                                                            │                               └─conflict─▶ Resume (worker rebase)
                                                                             └─▶ Needs approval ─ahq answer─▶ Resume ─▶ In progress
 ```
+- **Review** = worker đã dev xong, đang được ghép (squash) vào nhánh epic trên máy, chỉ trong vài giây. **Done** = đã ghép vào epic. Task phụ thuộc chạy ngay sau đó và có sẵn code này.
+- Ghép bị conflict (task khác đã ghép trước) thì task về **Resume** để worker `git rebase epic/<tên>`. Quá 2 lần thì chuyển Needs approval; sửa tay rồi chạy `ahq merge <mã>`.
+- Không có PR cho từng task. Cả epic xong thì bạn được báo, kiểm tra trong `worktrees/epic-<tên>` hoặc tab Epic của app, rồi tạo một PR bằng `ahq pr <tên>`.
 - **Resume** chạy lại worker bằng `--resume <session>`, nên worker nhớ những gì đã làm. Planner có thể nâng model khi trả lời.
-- **Backlog** là task nháp (tạo trên web hoặc import từ Notion). Dispatcher không động tới.
+- **Backlog** là task nháp (tạo trên web). Dispatcher không động tới.
 - Dispatcher nhận task có điều kiện (`expect_status`): nếu bạn vừa kéo task sang cột khác trên web thì nó bỏ qua, không chạy trùng.
 - Câu hỏi chờ quá `ESCALATE_AFTER_MIN` phút mà chưa ai xử lý thì dispatcher tự báo Telegram.
-- Worker không được merge, push lên nhánh chính hay nhánh epic, force push, hay tự đổi trạng thái task ngoài `ahq review/ask/fail` (chặn bằng `templates/worker-settings.json`). Planner chỉ merge vào `epic/*` qua `ahq merge`.
+- Worker không được push, tạo hay merge PR, đụng vào nhánh epic, hay tự đổi trạng thái task ngoài `ahq finish/ask/fail` (chặn bằng `templates/worker-settings.json`). Việc ghép vào epic do script làm, có khóa repo nên nhiều worker xong cùng lúc không đụng nhau.
 
 ## Trường của task trên board
-`key` (T-12), name, project, status, epic, area, spec, blocked_by, model, effort, autonomy, question, answer, session_id, branch, pr, attempts, turns, cost_usd, escalated, source_url (link Notion nếu import).
+`key` (T-12), name, project, status, epic, area, spec, blocked_by, model, effort, autonomy, question, answer, session_id, branch, pr, attempts, turns, cost_usd, escalated, source_url (link trang gốc của task import từ bản cũ).
 cost_usd là chi phí quy đổi theo giá API do Claude Code báo, dùng để so sánh độ nặng giữa các task. Mỗi thay đổi được ghi vào lịch sử task (ai làm: planner, worker, dispatcher, web).
 
 ## Cấu trúc thư mục
