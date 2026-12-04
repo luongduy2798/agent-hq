@@ -911,11 +911,17 @@ button.ghost:hover {
   overflow: hidden;
 }
 @media (max-width: 1200px) {
-  .top.embedded .top-title,
-  .top .dispatcher-label {
+  .top.embedded .top-title {
     display: none;
+  }
+  .top .toggle {
+    padding: 0 9px;
   }
   .top .project-select {
     width: 140px;
   }
+}
+.dispatcher-label {
+  color: var(--muted);
+  font-weight: 500;
 }
