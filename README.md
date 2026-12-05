@@ -120,7 +120,17 @@ Mỗi worker Claude nạp khoảng 40-50 nghìn token lúc khởi động (syste
 Model chọn theo độ khó từng task (bảng trong skill ahq-plan): việc nhẹ dùng haiku. Codex chỉ dùng khi người dùng bảo.
 
 ## Worker Codex
-Task có model `codex` được làm bằng Codex CLI trên máy (`codex exec`) thay cho Claude, dùng model và tài khoản trong `~/.codex/config.toml`. Model `codex/<slug>` chạy một model Codex cụ thể (vd `codex/gpt-6.2-astra`). Planner chỉ dùng Codex khi người dùng bảo (dự phòng khi sắp hết quota Claude). Khi đó planner tự chọn model Codex theo độ khó, kể cả khi người dùng chỉ nói "dùng codex": việc nhẹ dùng model cho việc dễ (gpt-6-luna), việc vừa dùng model chính cho code (gpt-6.2-sol), việc khó dùng model mạnh nhất (gpt-6.2-astra). Muốn mọi task đều dùng Codex thì đặt model mặc định (DEFAULT_MODEL) trong Cài đặt của app.
+Task có model `codex` được làm bằng Codex CLI trên máy (`codex exec`) thay cho Claude, dùng model và tài khoản trong `~/.codex/config.toml`. Model `codex/<slug>` chạy một model Codex cụ thể (vd `codex/gpt-6.2-astra`). 
+
+**Công tắc Claude / Codex** (dự phòng khi sắp hết quota Claude): `WORKER_PROVIDER` trong `config.env`, đổi ở Cài đặt của app ("Worker chạy bằng"), bằng `ahq provider codex|claude`, hoặc bảo planner "dùng codex" / "quay lại claude". Planner luôn chọn haiku/sonnet/opus theo độ khó; khi công tắc là `codex`, worker đổi lúc khởi động:
+
+| Task | Chạy bằng | Điểm coding BenchLM (Claude → Codex) | Mức suy luận |
+|---|---|---|---|
+| haiku | gpt luna mới nhất (gpt-6-luna) | 68,6 → 61,6 | tăng một nấc |
+| sonnet | gpt sol mới nhất (gpt-6.2-sol) | 86,3 → 81,0 | tăng một nấc |
+| opus | gpt astra mới nhất (gpt-6.2-astra) | 88,1 → 88,6 | giữ nguyên |
+
+Model Codex kém hơn model Claude tương ứng thì được suy luận thêm một nấc. Công tắc áp cho mọi task chạy từ lúc đổi, kể cả task đang chờ; task đang dở chuyển sang chạy mới bằng bên kia. Board vẫn ghi model gốc (sonnet...), model thật nằm ở `run_model`. Task ghi rõ `codex/<slug>` thì luôn chạy đúng model đó. Bảng ghép nằm ở hàm `codex_map` trong `lib/common.sh`.
 
 Mức suy luận (effort): low, medium, high, xhigh, max; một số model Codex có thêm ultra. Model không hỗ trợ mức đã chọn thì worker dùng mức cao nhất model hỗ trợ (Claude: ultra thành max; vd gpt-5.5: max thành xhigh).
 

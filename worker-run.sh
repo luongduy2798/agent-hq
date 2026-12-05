@@ -39,6 +39,17 @@ if [ -z "$MODEL" ] || [ -z "$EFFORT" ]; then
 fi
 MODEL="${MODEL:-$DEFAULT_MODEL}"
 EFFORT="${EFFORT:-$DEFAULT_EFFORT}"
+# Công tắc WORKER_PROVIDER=codex (dự phòng khi sắp hết quota Claude): task haiku/sonnet/opus chạy bằng model Codex tương ứng,
+# model Codex yếu hơn thì mức suy luận tăng một nấc (bảng ở codex_map). Task ghi rõ codex/<model> giữ nguyên.
+# Board vẫn giữ model gốc; run_model ghi model thật.
+if [ "${WORKER_PROVIDER:-claude}" = codex ]; then
+  case "$MODEL" in haiku|sonnet|opus)
+    CSLUG=$(codex_for "$MODEL"); CUP="$EFFORT"
+    [ "$(codex_map "$MODEL" | cut -d' ' -f2)" = 1 ] && CUP=$(effort_up "$EFFORT")
+    say "Công tắc Codex: $MODEL/$EFFORT -> codex${CSLUG:+/$CSLUG}, suy luận $CUP"
+    MODEL="codex${CSLUG:+/$CSLUG}"; EFFORT="$CUP" ;;
+  esac
+fi
 AUTONOMY="${AUTONOMY:-Auto}"
 
 if [ -z "$BRANCH" ]; then
@@ -100,15 +111,23 @@ $INFO"
 else
   RESUME=""
   # Tóm tắt của các task phụ thuộc (ahq finish), để worker biết task trước đã làm gì mà không phải đọc lại hết code.
-  # Lấy từ state/, hoặc từ thân commit "T-n: ..." trên epic nếu state đã dọn.
+  # Lấy từ state/, hoặc từ thân commit ghép "T-n: ..." trên nhánh epic của task đó nếu state đã dọn.
   DEP_NOTES=""
   for d in $(printf '%s' "$page" | prop blocked_by | tr ',' ' '); do
-    dkey=$(task_key "$d")
+    dkey=$(task_key "$d"); dtask=$(get_task "$d")
     dsum=$(cat "$HQ/state/$dkey.summary" 2>/dev/null)
-    [ -n "$dsum" ] || dsum=$(git -C "$REPO_DIR" log --all -1 --format=%b --grep="^$dkey: " 2>/dev/null)
-    dsum=$(printf '%s' "$dsum" | tr '\n' ' ' | cut -c1-600)
+    if [ -z "$dsum" ]; then
+      dref="--all"; depic=$(printf '%s' "$dtask" | prop epic)
+      [ -n "$depic" ] && git -C "$REPO_DIR" show-ref --verify -q "refs/heads/epic/${depic#epic/}" && dref="refs/heads/epic/${depic#epic/}"
+      # Chỉ khớp tiêu đề commit (không khớp dòng trong thân commit khác)
+      dsha=$(git -C "$REPO_DIR" log "$dref" --format='%H %s' --grep="^$dkey: " 2>/dev/null \
+        | awk -v k="$dkey: " 'substr($0, 42, length(k)) == k { print $1; exit }')
+      [ -n "$dsha" ] && dsum=$(git -C "$REPO_DIR" log -1 --format=%b "$dsha" 2>/dev/null)
+    fi
+    # Cắt theo ký tự (jq), không theo byte: dispatcher chạy với locale C nên cut -c làm vỡ chữ có dấu
+    dsum=$(printf '%s' "$dsum" | tr '\n' ' ' | jq -Rrs '.[0:600]')
     DEP_NOTES="$DEP_NOTES
-- $dkey $(get_task "$d" | prop name): ${dsum:-không có tóm tắt}"
+- $dkey $(printf '%s' "$dtask" | prop name): ${dsum:-không có tóm tắt}"
   done
   PROMPT="$INFO
 

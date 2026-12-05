@@ -46,6 +46,16 @@ export const CONFIG_FIELDS: readonly {
     unset: "Chưa đặt (mặc định: Bật)",
   },
   { key: "DEFAULT_MODEL", label: "Model mặc định của worker", secret: false, options: MODEL_OPTIONS },
+  {
+    key: "WORKER_PROVIDER",
+    label: "Worker chạy bằng",
+    secret: false,
+    options: [
+      { value: "claude", label: "Claude" },
+      { value: "codex", label: "Codex: haiku→luna, sonnet→sol (suy luận +1 nấc), opus→astra (khi sắp hết quota Claude)" },
+    ],
+    unset: "Chưa đặt (mặc định: Claude)",
+  },
   { key: "DEFAULT_EFFORT", label: "Mức suy luận mặc định của worker", secret: false, options: EFFORT_OPTIONS },
   { key: "WORKER_MAX_TURNS", label: "Số lượt tối đa mỗi lần chạy", secret: false },
   { key: "PLANNER_MODEL", label: "Model của planner", secret: false, options: PLANNER_MODEL_OPTIONS },

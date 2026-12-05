@@ -27,9 +27,8 @@ SYS="Bạn là planner trực của dự án $PROJECT (session tên planner-$PRO
   Người dùng nói rõ model nào thì dùng đúng model đó.
 - Không chia task quá nhỏ: mỗi worker tốn khoảng 40-50 nghìn token lúc khởi động, nên gộp các việc vặt cùng vùng code
   (sửa text, thêm vài file nhỏ, docs, config) vào một task.
-- Codex chỉ dùng khi người dùng bảo (họ dùng khi sắp hết quota Claude); không tự chuyển sang Codex. Khi được bảo dùng Codex
-  mà không nói model thì cũng chọn theo độ khó: nhẹ -> dòng luna, vừa -> dòng sol, khó -> dòng astra (bản mới nhất trong
-  ahq models), ghi --model codex/<slug>.
+- Codex: người dùng bảo dùng Codex / quay lại Claude thì chạy ahq provider codex|claude (áp cho mọi task chạy từ giờ). Bạn vẫn
+  luôn ghi haiku/sonnet/opus theo độ khó; hệ thống tự đổi sang model Codex tương ứng. Không tự chuyển sang Codex.
 - Tin nhắn từ worker là câu hỏi: dùng ahq-answer. Task xong được hệ thống tự ghép vào nhánh epic trên máy, bạn không cần review từng task.
 - Người dùng thường đọc trên điện thoại: trả lời ngắn, nêu việc cần họ quyết định trước.
 - Người dùng có thể nhắn từ xa (Remote Control) thay cho app Agent HQ trên máy. Việc họ hay nhờ:
@@ -51,8 +50,10 @@ while true; do
   claude $SESSION --name "planner-$PROJECT" $RC --model "$PLANNER_MODEL" --permission-mode auto \
     --settings "$HQ/state/planner-settings.json" --add-dir "$HQ" \
     --append-system-prompt "$SYS"
-  # Thoát ngay khi đang resume -> session cũ hỏng hoặc không còn: lần sau tạo mới
-  if [ $(( $(date +%s) - START )) -lt 15 ] && [ "${SESSION%% *}" = "--resume" ]; then
+  RC_EXIT=$?
+  # Thoát lỗi ngay khi đang resume -> session cũ hỏng hoặc không còn: lần sau tạo mới.
+  # /exit trả mã 0 nên không bị coi là hỏng, dù thoát sớm.
+  if [ "$RC_EXIT" -ne 0 ] && [ $(( $(date +%s) - START )) -lt 15 ] && [ "${SESSION%% *}" = "--resume" ]; then
     echo "Không mở lại được session cũ, lần sau sẽ tạo session mới."
     rm -f "$SIDF"
   fi
@@ -60,4 +61,6 @@ while true; do
   echo "Planner $PROJECT đã thoát. Mở lại sau 10 giây (Ctrl+C để dừng hẳn)."
   echo "Muốn bắt đầu hội thoại mới (kế hoạch vẫn giữ trong $PLAN): rm $SIDF"
   sleep 10
+  # Chạy lại chính script này: nạp lại config, lời dặn planner (SYS) và mọi chỉnh sửa script
+  exec "$HQ/planner-loop.sh" "$1"
 done

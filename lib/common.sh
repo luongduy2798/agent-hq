@@ -332,6 +332,32 @@ codex_default_model() {
 # Thứ tự mức suy luận (Claude: low..max; Codex có thêm ultra ở một số model)
 EFFORT_ORDER="low medium high xhigh max ultra"
 
+# effort_up MỨC: nấc suy luận kế tiếp (low -> medium ... max -> ultra). Model không có nấc đó thì effort_fit hạ xuống sau.
+effort_up() {
+  local prev="" e
+  for e in $EFFORT_ORDER; do
+    [ "$prev" = "$1" ] && { printf '%s' "$e"; return; }
+    prev="$e"
+  done
+  printf '%s' "$1"
+}
+
+# Bảng ghép khi bật công tắc WORKER_PROVIDER=codex, theo điểm coding BenchLM (12/2026): Fable 92.3 > Astra 88.6 ≈ Opus 88.1
+# > Sonnet 86.3 > Sol 81.0 >> Haiku 68.6 > Luna 61.6. codex_map ALIAS in "<dòng Codex> <tăng nấc suy luận 0|1>":
+# model Codex kém hơn model Claude tương ứng thì tăng mức suy luận một nấc.
+codex_map() {
+  case "$1" in haiku) echo "luna 1" ;; sonnet) echo "sol 1" ;; opus) echo "astra 0" ;; esac
+}
+
+# codex_for ALIAS: slug model Codex tương ứng (bản mới nhất của dòng trong danh sách Codex); trống = model mặc định của Codex.
+codex_for() {
+  local fam slug cache="$HQ/state/codex-models.json"
+  fam=$(codex_map "$1" | cut -d' ' -f1); [ -n "$fam" ] || return 0
+  [ -s "$cache" ] || "$HQ/bin/ahq" models >/dev/null 2>&1
+  slug=$(jq -r --arg f "-$fam" '[.[]? | select(.slug | endswith($f)) | .slug][0] // empty' "$cache" 2>/dev/null)
+  printf '%s' "$slug"
+}
+
 # effort_fit MỨC "các mức được hỗ trợ": giữ mức nếu được hỗ trợ, nếu không lấy mức cao nhất được hỗ trợ mà không vượt quá
 effort_fit() {
   local want="$1" supported=" $2 " e best=""
@@ -398,22 +424,23 @@ claude_probe() {
 # chạy ngay. Khóa mkdir chỉ giữ lúc đọc/ghi mốc, không giữ khi chờ.
 claude_start_gap() {
   local gap="${WORKER_START_GAP:-5}" warm="${WORKER_CACHE_WARM:-240}" lock="$HQ/state/claude-start.lock"
-  local first="$HQ/state/claude-start.$1" last="$HQ/state/claude-used.$1" now f l wait=0 i=0
+  local first="$HQ/state/claude-start.$1" last="$HQ/state/claude-used.$1" now f l wait=0 i=0 got=1
   [ "$gap" -gt 0 ] 2>/dev/null || return 0
   until mkdir "$lock" 2>/dev/null; do
     # Khóa bỏ lại do worker bị tắt giữa chừng: quá 1 phút thì gỡ
     [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
-    i=$((i + 1)); [ "$i" -gt 300 ] && break
+    i=$((i + 1)); [ "$i" -gt 400 ] && { got=""; break; }   # chờ quá ~80 giây: đi tiếp, không giữ khóa
     sleep 0.2
   done
   now=$(date +%s); f=$(cat "$first" 2>/dev/null || echo 0); l=$(cat "$last" 2>/dev/null || echo 0)
   if [ $((now - f)) -lt "$gap" ]; then
     wait=$((f + gap - now))        # worker đầu đang tạo cache: chờ tới mốc của nó
+    [ "$wait" -gt "$gap" ] && wait="$gap"   # mốc ở tương lai (đồng hồ bị chỉnh lùi): chờ tối đa gap
   elif [ $((now - l)) -ge "$warm" ]; then
     echo "$now" > "$first"         # cache nguội: worker này tạo cache, chạy ngay
   fi
   echo $((now + wait)) > "$last"
-  rmdir "$lock" 2>/dev/null
+  [ -n "$got" ] && rmdir "$lock" 2>/dev/null
   [ "$wait" -gt 0 ] && sleep "$wait"
   return 0
 }

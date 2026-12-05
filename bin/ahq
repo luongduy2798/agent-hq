@@ -40,6 +40,8 @@ ahq remove-project NAME [--delete-tasks] [--skip-board]
                                        --delete-tasks xóa hẳn), đóng planner, xóa worktree và state của dự án,
                                        cất plans/NAME.md vào plans/archive/, bỏ khỏi projects.conf.
                                        Không đụng thư mục repo và nhánh trên GitHub.
+ahq provider [claude|codex]            Xem/đổi công tắc worker chạy bằng Claude hay Codex (WORKER_PROVIDER). Bật codex:
+                                       task haiku/sonnet/opus chạy bằng gpt luna/sol/astra mới nhất (luna, sol: suy luận +1 nấc)
 ahq models [--refresh] [--sync]         JSON model trên máy: danh sách Codex (codex debug models, lưu tạm 6 giờ),
                                        kèm mô tả (desc) và mức suy luận từng model, model mặc định của Codex, và alias
                                        Claude -> model thật (haiku/sonnet/opus -> claude-...-x-y).
@@ -674,10 +676,11 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
     for a in "$@"; do case "$a" in --refresh) refresh=1 ;; --sync) sync=1 ;; *) die "Tham số không rõ: $a" ;; esac; done
     cache="$HQ/state/codex-models.json"
     if [ -n "$refresh" ] || [ -z "$(find "$cache" -mmin -360 2>/dev/null)" ]; then
-      out=$("$(codex_bin)" debug models 2>/dev/null | jq -c '
+      out=$("$(codex_bin)" debug models 2>/dev/null | jq -c -s '
         # Mỗi dòng model (luna, sol, astra, terra...) chỉ giữ bản mới nhất: gpt-6.2-sol thay cho gpt-6.1-sol, gpt-5.6-sol...
         # Model không có tên dòng (vd gpt-5.5) bị bỏ. Thứ tự giữ theo priority của Codex.
-        [.models[]? | select(.visibility == "list")
+        # -s: luôn ra đúng một mảng, kể cả khi codex in nhiều khối JSON (không ghi đè danh sách bằng dữ liệu rác).
+        [.[] | objects | .models[]? | select(.visibility == "list")
          | (.slug | capture("^(?<base>.*?)(?<ver>[0-9]+(\\.[0-9]+)*)-(?<family>[a-z]+)$")) as $p
          | {slug, name: (.display_name // .slug), desc: (.description // ""),
             efforts: [.supported_reasoning_levels[]?.effort], family: ($p.base + $p.family),
@@ -700,6 +703,19 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
       api PUT models "$all" >/dev/null || die "Không gửi được danh sách lên board"
     fi
     printf '%s\n' "$all" ;;
+
+  provider)
+    # Công tắc worker chạy bằng Claude hay Codex (WORKER_PROVIDER trong config.env). Chỉ sửa đúng dòng đó.
+    cfg="$HQ/config.env"
+    if [ -z "${1:-}" ]; then echo "${WORKER_PROVIDER:-claude}"; exit 0; fi
+    case "$1" in claude|codex) ;; *) die "Dùng: ahq provider [claude|codex]" ;; esac
+    if grep -q '^WORKER_PROVIDER=' "$cfg"; then
+      sed -i '' "s/^WORKER_PROVIDER=.*/WORKER_PROVIDER=\"$1\"/" "$cfg"
+    else
+      [ -n "$(tail -c1 "$cfg")" ] && echo >> "$cfg"
+      printf 'WORKER_PROVIDER="%s"\n' "$1" >> "$cfg"
+    fi
+    echo "Worker chạy bằng: $1$([ "$1" = codex ] && echo " (haiku->luna và sonnet->sol: suy luận +1 nấc; opus->astra: giữ nguyên; áp cho task chạy từ giờ)")" ;;
 
   notify)
     notify "$*" && echo "Đã gửi." ;;

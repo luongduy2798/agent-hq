@@ -19,7 +19,6 @@ import {
 } from "../shared/types";
 import {
   actualModel,
-  effortOptions,
   isCodex,
   type MachineModels,
   modelLabel,
@@ -1351,15 +1350,11 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
             {!state.configExists && <p className="muted">Chưa có config.env; lưu sẽ tạo từ config.example.env.</p>}
             <div className="form">
               {CONFIG_FIELDS.map((field) => {
-                // Model và mức suy luận: lấy theo máy (tên model thật, model Codex, mức model hỗ trợ)
+                // Model: lấy theo máy (tên model thật). Codex bật bằng công tắc WORKER_PROVIDER, không chọn ở đây.
                 const f =
-                  field.key === "DEFAULT_MODEL"
-                    ? { ...field, options: modelOptions(models, true) }
-                    : field.key === "PLANNER_MODEL"
-                      ? { ...field, options: modelOptions(models, false) }
-                      : field.key === "DEFAULT_EFFORT" && isCodex(config.DEFAULT_MODEL ?? "")
-                        ? { ...field, options: effortOptions(config.DEFAULT_MODEL ?? "", models) }
-                        : field;
+                  field.key === "DEFAULT_MODEL" || field.key === "PLANNER_MODEL"
+                    ? { ...field, options: modelOptions(models, false) }
+                    : field;
                 return (
                 <label key={f.key}>
                   <span>

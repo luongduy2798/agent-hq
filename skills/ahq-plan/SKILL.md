@@ -43,15 +43,11 @@ Chọn lại cho từng task theo bảng, kể cả task demo hay yêu cầu nha
 
 Mức suy luận: low < medium < high < xhigh (rất cao) < max. `ultra` chỉ có ở một số model Codex.
 
-**Worker Codex:** chỉ dùng khi người dùng bảo, vì họ dùng Codex khi sắp hết quota Claude. Không tự chuyển sang Codex. Khi được bảo dùng Codex, chọn model Codex theo cùng bảng độ khó:
-- Chạy `ahq models` một lần. Mục `codex` chỉ gồm bản mới nhất của mỗi dòng model trên máy, có mô tả (`desc`) và các mức suy luận model hỗ trợ (`efforts`).
-- Việc nhẹ (dòng haiku): dòng luna, model cho việc dễ ("for easier tasks"). Hiện là gpt-6-luna.
-- Việc vừa (các dòng sonnet): dòng sol, model chính cho code ("go-to model for coding"). Hiện là gpt-6.2-sol.
-- Việc khó (dòng opus): dòng astra, model mạnh nhất ("most capable"). Hiện là gpt-6.2-astra.
-- Dòng terra chuyên về hình ảnh và computer use: chỉ dùng khi task đúng loại đó.
-- Ghi `--model codex/<slug>` và `--effort` theo cột Effort. Model không hỗ trợ mức đã chọn thì worker tự hạ xuống mức cao nhất model có.
-- Người dùng chỉ định model Codex nào thì dùng đúng model đó. Họ chỉ nói "dùng codex" thì vẫn chọn theo độ khó như trên, không dùng `--model codex` (model mặc định trong config Codex).
-- Task Codex lỗi "No active credentials" nghĩa là tài khoản Codex của máy không dùng được model đó: đổi task sang `--model codex` rồi chạy lại, và báo người dùng.
+**Worker Codex:** luôn ghi haiku/sonnet/opus theo bảng trên, kể cả khi đang dùng Codex. Việc chạy bằng Claude hay Codex do công tắc quyết định, áp cho mọi task chạy từ giờ:
+- Người dùng bảo dùng Codex (thường khi sắp hết quota Claude): `ahq provider codex`. Bảo quay lại Claude: `ahq provider claude`. Không tự đổi.
+- Khi bật Codex, worker tự đổi haiku → gpt luna, sonnet → gpt sol (hai model này yếu hơn nên tăng mức suy luận một nấc), opus → gpt astra (ngang opus, giữ mức suy luận). Luôn lấy bản mới nhất trên máy.
+- Người dùng chỉ định một model Codex cụ thể cho task thì ghi `--model codex/<slug>` (xem `ahq models`).
+- Task Codex lỗi "No active credentials" nghĩa là tài khoản Codex của máy không dùng được model đó: đổi task sang `--model codex` (model mặc định trong config Codex) rồi chạy lại, và báo người dùng.
 
 Codex hỏi bằng `ahq ask`; hệ thống gõ câu hỏi vào cửa sổ planner với dòng "[Tin tự động từ worker T-n (Codex)...]": xử lý như câu hỏi worker bình thường (skill ahq-answer).
 
