@@ -335,3 +335,33 @@ test("models: codex/<model>, xhigh/ultra, run_model, list from the Mac, web is r
   });
   assert.equal(write.status, 403);
 });
+
+test("groups: list from the Mac replaces the old one, web is read-only", async () => {
+  const env = await makeEnv();
+  assert.deepEqual((await agent(env, "GET", "/api/groups")).body, []);
+  const saved = await agent(env, "PUT", "/api/groups", {
+    groups: [{ name: "shop", projects: ["shop-app", "shop-server"] }],
+  });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body, [{ name: "shop", projects: ["shop-app", "shop-server"] }]);
+  assert.equal((await agent(env, "PUT", "/api/groups", { groups: [{ name: "x", projects: ["a"] }] })).status, 400);
+  assert.equal((await agent(env, "PUT", "/api/groups", { groups: [{ name: "bad name", projects: ["a", "b"] }] })).status, 400);
+  assert.equal(
+    (await agent(env, "PUT", "/api/groups", { groups: [{ name: "g", projects: ["a", "b"] }, { name: "g", projects: ["c", "d"] }] })).status,
+    400,
+  );
+  assert.deepEqual((await agent(env, "PUT", "/api/groups", { groups: [] })).body, []);
+  const login = await raw(env, "/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: ORIGIN },
+    body: JSON.stringify({ password: PASSWORD }),
+  });
+  const cookie = login.headers.get("Set-Cookie")!.split(";")[0];
+  assert.equal((await raw(env, "/api/groups", { headers: { Cookie: cookie } })).status, 200);
+  const write = await raw(env, "/api/groups", {
+    method: "PUT",
+    headers: { Cookie: cookie, Origin: ORIGIN, "Content-Type": "application/json", "X-CSRF-Token": login.body.csrf },
+    body: JSON.stringify({ groups: [] }),
+  });
+  assert.equal(write.status, 403);
+});

@@ -78,6 +78,13 @@ interface CodexModel {
   efforts: string[];
 }
 /** Model trên máy Mac (dispatcher gửi lên qua `ahq models --sync`). */
+/** Nhóm dự án (groups.conf trên máy Mac): lọc theo nhóm thì thấy task của mọi dự án trong nhóm. */
+interface ProjectGroup {
+  name: string;
+  projects: string[];
+}
+const GROUP_PREFIX = "group:";
+
 interface MachineModels {
   codex: CodexModel[];
   /** Model Codex dùng khi task chọn "codex" (config Codex trên máy). */
@@ -904,6 +911,8 @@ function DispatcherStatus({
 function Board({ onLogout }: { onLogout: () => void }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
+  const [groups, setGroups] = useState<ProjectGroup[]>([]);
+  // "" = mọi dự án, "group:<tên>" = mọi dự án trong nhóm, còn lại là tên dự án
   const [project, setProject] = useState(
     () => localStorage.getItem("ahq-project") || "",
   );
@@ -918,14 +927,16 @@ function Board({ onLogout }: { onLogout: () => void }) {
 
   const load = useCallback(async () => {
     try {
-      const [list, names, state, codex] = await Promise.all([
+      const [list, names, state, codex, groupList] = await Promise.all([
         api<Task[]>("/tasks"),
         api<string[]>("/projects"),
         api<DispatcherState>("/dispatcher").catch(() => null),
         api<MachineModels>("/models").catch(() => null),
+        api<ProjectGroup[]>("/groups").catch(() => null),
       ]);
       setTasks(list);
       setProjects(names);
+      if (groupList) setGroups(groupList);
       setDispatcher(state);
       if (codex) setMachineModels(codex);
     } catch (e) {
@@ -1000,17 +1011,24 @@ function Board({ onLogout }: { onLogout: () => void }) {
   }, [toast]);
 
   const byId = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
+  // Nhóm đã chọn mà không còn trên board thì coi như "Mọi dự án"
+  const members = project.startsWith(GROUP_PREFIX)
+    ? groups.find((g) => GROUP_PREFIX + g.name === project)?.projects
+    : undefined;
   const visible = useMemo(() => {
     const needle = search.trim().toLowerCase();
+    const inScope = (t: Task) =>
+      !project ||
+      (project.startsWith(GROUP_PREFIX) ? !members || members.includes(t.project) : t.project === project);
     return tasks.filter(
       (t) =>
-        (!project || t.project === project) &&
+        inScope(t) &&
         (!needle ||
           `${t.key} ${t.name} ${t.epic} ${t.area}`
             .toLowerCase()
             .includes(needle)),
     );
-  }, [tasks, project, search]);
+  }, [tasks, project, members, search]);
   const pending = visible.filter((t) => t.status === "Needs approval").length;
 
   async function move(id: number, status: string) {
@@ -1043,9 +1061,24 @@ function Board({ onLogout }: { onLogout: () => void }) {
             aria-label="Lọc theo dự án"
           >
             <option value="">Mọi dự án</option>
-            {projects.map((p) => (
-              <option key={p}>{p}</option>
-            ))}
+            {groups.length > 0 ? (
+              <>
+                <optgroup label="Nhóm dự án">
+                  {groups.map((g) => (
+                    <option key={g.name} value={GROUP_PREFIX + g.name} title={g.projects.join(", ")}>
+                      {g.name} (nhóm {g.projects.length} dự án)
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Dự án">
+                  {projects.map((p) => (
+                    <option key={p}>{p}</option>
+                  ))}
+                </optgroup>
+              </>
+            ) : (
+              projects.map((p) => <option key={p}>{p}</option>)
+            )}
           </select>
           <span className="search">
             <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
@@ -1123,7 +1156,7 @@ function Board({ onLogout }: { onLogout: () => void }) {
           key={open === "new" ? "new" : open.id}
           task={open === "new" ? null : (byId.get(open.id) ?? open)}
           projects={projects}
-          defaultProject={project}
+          defaultProject={project.startsWith(GROUP_PREFIX) ? "" : project}
           onClose={() => setOpen(null)}
           onSaved={() => {
             setOpen(null);

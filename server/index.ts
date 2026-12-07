@@ -16,6 +16,7 @@ import {
   textField,
 } from "./security";
 import { dispatcherState, recordDispatcherRun } from "./dispatcher";
+import { listGroups, setGroups } from "./groups";
 import { machineModels, setMachineModels } from "./models";
 import {
   addProjects,
@@ -109,6 +110,12 @@ async function route(
     // Chỉ máy Mac (token) gửi danh sách; web chỉ đọc
     if (actor === "web") throw new AppError("forbidden", 403);
     return json(setMachineModels(env, await jsonBody(request)));
+  }
+  if (path === "/api/groups" && method === "GET") return json(listGroups(env));
+  if (path === "/api/groups" && method === "PUT") {
+    // Chỉ máy Mac (token, ahq sync-projects) gửi nhóm; web chỉ đọc để lọc
+    if (actor === "web") throw new AppError("forbidden", 403);
+    return json(setGroups(env, await jsonBody(request)));
   }
   if (path === "/api/projects" && method === "GET")
     return json(listProjects(env));
