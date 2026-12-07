@@ -163,7 +163,10 @@ function App() {
         {tab === "planner" && <PlannerTab state={state} />}
         {tab === "workers" && <WorkersTab state={state} />}
         {tab === "system" && <SystemTab />}
-        {tab === "settings" && <SettingsTab state={state} setState={setState} />}
+        {/* Luôn giữ Cài đặt trong cây, chỉ ẩn: chuyển tab không làm mất phần đang nhập chưa lưu */}
+        <div hidden={tab !== "settings"}>
+          <SettingsTab state={state} setState={setState} />
+        </div>
       </main>
     </div>
   );
@@ -1283,9 +1286,14 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
   const [projects, setProjects] = useState<Project[]>(state.projects);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  // App làm mới state định kỳ: chỉ nạp lại phần người dùng chưa sửa, để dòng dự án đang nhập không bị xóa
+  const synced = useRef(state);
   useEffect(() => {
-    setConfig(state.config);
-    setProjects(state.projects);
+    const prev = synced.current;
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    setConfig((c) => (same(c, prev.config) ? state.config : c));
+    setProjects((p) => (same(p, prev.projects) ? state.projects : p));
+    synced.current = state;
   }, [state]);
 
   const act = async (fn: () => Promise<AppState | void>, done: string) => {
@@ -1293,7 +1301,12 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
     setNotice(null);
     try {
       const next = await fn();
-      if (next) setState(next);
+      if (next) {
+        synced.current = next;
+        setConfig(next.config);
+        setProjects(next.projects);
+        setState(next);
+      }
       setNotice({ ok: true, text: done });
     } catch (e) {
       setNotice({ ok: false, text: message(e) });
@@ -1493,6 +1506,7 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
                 Lưu dự án
               </button>
             </div>
+            {notice && <div className={notice.ok ? "notice ok" : "notice bad"}>{notice.text}</div>}
             <p className="muted">Sau khi thêm dự án, vào Hệ thống bấm Start để mở cửa sổ planner cho dự án đó.</p>
           </section>
         </>
