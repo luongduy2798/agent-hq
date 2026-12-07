@@ -1,24 +1,64 @@
 #!/bin/bash
-# Chạy planner trực của một dự án, tự mở lại khi thoát.
-# Dùng: planner-loop.sh <dự án>
+# Chạy planner trực của một dự án, hoặc của một nhóm dự án (groups.conf: một planner chung cho nhiều repo).
+# Tự mở lại khi thoát.
+# Dùng: planner-loop.sh <dự án | nhóm>
 HQ="$(cd "$(dirname "$0")" && pwd)"
 source "$HQ/lib/common.sh"
-load_project "$1"
-export AHQ_PROJECT="$PROJECT"
+NAME="$1"
+[ -n "$NAME" ] || die "Dùng: planner-loop.sh <dự án | nhóm>"
 
-# Planner làm việc trong worktree riêng (chỉ đọc, ở nhánh chính mới nhất),
-# để không đụng tới thư mục repo bạn đang code.
-PWT="$HQ/worktrees/planner-$PROJECT"
-git -C "$REPO_DIR" fetch -q origin
-if [ ! -d "$PWT" ]; then
-  git -C "$REPO_DIR" worktree add -q --detach "$PWT" "origin/$BASE_BRANCH" || { echo "Không tạo được worktree planner"; sleep 60; exit 1; }
+# Quyền của planner lấy từ template mỗi lần mở, để luật mới có hiệu lực mà không cần chạy lại install.sh
+sed "s#__HQ__#$HQ#g" "$HQ/templates/planner-settings.json" > "$HQ/state/planner-settings.json.tmp" \
+  && mv "$HQ/state/planner-settings.json.tmp" "$HQ/state/planner-settings.json"
+
+# Planner đọc code trong worktree riêng (chỉ đọc, ở nhánh chính mới nhất) của từng dự án,
+# để không đụng tới thư mục repo bạn đang code. planner_wt: worktree của dự án đang nạp.
+planner_wt() {
+  local pwt="$HQ/worktrees/planner-$PROJECT"
+  git -C "$REPO_DIR" fetch -q origin
+  [ -d "$pwt" ] && return 0
+  git -C "$REPO_DIR" worktree add -q --detach "$pwt" "origin/$BASE_BRANCH" \
+    || { echo "Không tạo được worktree planner của $PROJECT"; sleep 60; exit 1; }
+}
+
+ADD_DIRS=()
+if is_group "$NAME"; then
+  # Nhóm: thư mục worktrees/planner-<nhóm>/ có mỗi dự án một thư mục con (symlink tới worktree planner của dự án đó)
+  export AHQ_GROUP="$NAME"; unset AHQ_PROJECT
+  GDIR="$HQ/worktrees/planner-$NAME"
+  mkdir -p "$GDIR" || exit 1
+  find "$GDIR" -maxdepth 1 -type l -exec rm -f {} + 2>/dev/null
+  MEMBERS=""
+  for p in $(group_members "$NAME"); do
+    load_project "$p"
+    planner_wt
+    [ -e "$GDIR/$p" ] || ln -s "../planner-$p" "$GDIR/$p"
+    ADD_DIRS+=(--add-dir "$HQ/worktrees/planner-$p")
+    MEMBERS="$MEMBERS
+  - $p: thư mục ./$p (repo $REPO_DIR, nhánh chính $BASE_BRANCH${TEST_CMD:+, test: $TEST_CMD}).
+    Lấy code mới nhất: git -C $p fetch -q origin && git -C $p checkout -q --detach origin/$BASE_BRANCH"
+  done
+  cd "$GDIR" || exit 1
+  PLAN=$(ahq plan --group "$NAME")
+  INTRO="Bạn là planner trực của nhóm dự án $NAME (session tên planner-$NAME), thuộc hệ thống agent-hq.
+- Nhóm gồm nhiều repo git riêng. Mỗi repo là một dự án riêng (task, epic, PR riêng); chỉ planner là chung:$MEMBERS
+- Các thư mục trên là worktree chỉ đọc. Không sửa code ở đây: code do worker làm.
+- Mọi lệnh ahq theo dự án (add, epic, pr, cleanup, try) phải có --project <dự án>: mỗi task thuộc đúng một repo.
+  ahq list và ahq epics tự gộp các dự án trong nhóm.
+- Tính năng cần sửa nhiều repo: làm theo mục \"Planner nhóm\" trong skill ahq-plan (hợp đồng API ghi trong file kế hoạch,
+  epic cùng tên ở từng repo, task phía dùng --blocked-by task phía cung cấp, PR riêng từng repo)."
+else
+  load_project "$NAME"
+  export AHQ_PROJECT="$PROJECT"; unset AHQ_GROUP
+  planner_wt
+  cd "$HQ/worktrees/planner-$PROJECT" || exit 1
+  PLAN=$(ahq plan)
+  INTRO="Bạn là planner trực của dự án $PROJECT (session tên planner-$PROJECT), thuộc hệ thống agent-hq.
+- Thư mục hiện tại là worktree chỉ đọc của $BASE_BRANCH. Không sửa code ở đây: code do worker làm. Lấy code mới nhất: git fetch -q origin && git checkout -q --detach origin/$BASE_BRANCH"
 fi
-cd "$PWT" || exit 1
-PLAN=$(ahq plan)
-SIDF="$HQ/state/planner-$PROJECT.sid"
+SIDF="$HQ/state/planner-$NAME.sid"
 
-SYS="Bạn là planner trực của dự án $PROJECT (session tên planner-$PROJECT), thuộc hệ thống agent-hq.
-- Thư mục hiện tại là worktree chỉ đọc của $BASE_BRANCH. Không sửa code ở đây: code do worker làm. Lấy code mới nhất: git fetch -q origin && git checkout -q --detach origin/$BASE_BRANCH
+SYS="$INTRO
 - Kế hoạch và quyết định đã chốt: $PLAN. Đọc khi bắt đầu, cập nhật sau mỗi quyết định.
 - Quản lý task bằng lệnh ahq (ahq help). Skill: ahq-plan (lập kế hoạch), ahq-answer (câu hỏi của worker), ahq-review (kiểm tra epic, tạo PR khi người dùng bảo), ahq-status (tình hình).
 - Chọn model cho TỪNG task theo độ khó của chính task đó, kể cả yêu cầu nhanh hay task demo; không chép model của lượt trước:
@@ -45,10 +85,10 @@ while true; do
   fi
   START=$(date +%s)
   # shellcheck disable=SC2086
-  # Remote Control: phiên hiện trên claude.ai/code và app Claude với tên planner-<dự án>
-  RC=""; [ "${PLANNER_REMOTE_CONTROL:-1}" = 1 ] && RC="--remote-control planner-$PROJECT"
-  claude $SESSION --name "planner-$PROJECT" $RC --model "$PLANNER_MODEL" --permission-mode auto \
-    --settings "$HQ/state/planner-settings.json" --add-dir "$HQ" \
+  # Remote Control: phiên hiện trên claude.ai/code và app Claude với tên planner-<dự án hoặc nhóm>
+  RC=""; [ "${PLANNER_REMOTE_CONTROL:-1}" = 1 ] && RC="--remote-control planner-$NAME"
+  claude $SESSION --name "planner-$NAME" $RC --model "$PLANNER_MODEL" --permission-mode auto \
+    --settings "$HQ/state/planner-settings.json" --add-dir "$HQ" ${ADD_DIRS[@]+"${ADD_DIRS[@]}"} \
     --append-system-prompt "$SYS"
   RC_EXIT=$?
   # Thoát lỗi ngay khi đang resume -> session cũ hỏng hoặc không còn: lần sau tạo mới.
@@ -58,9 +98,9 @@ while true; do
     rm -f "$SIDF"
   fi
   echo
-  echo "Planner $PROJECT đã thoát. Mở lại sau 10 giây (Ctrl+C để dừng hẳn)."
+  echo "Planner $NAME đã thoát. Mở lại sau 10 giây (Ctrl+C để dừng hẳn)."
   echo "Muốn bắt đầu hội thoại mới (kế hoạch vẫn giữ trong $PLAN): rm $SIDF"
   sleep 10
-  # Chạy lại chính script này: nạp lại config, lời dặn planner (SYS) và mọi chỉnh sửa script
-  exec "$HQ/planner-loop.sh" "$1"
+  # Chạy lại chính script này: nạp lại config, nhóm, lời dặn planner (SYS) và mọi chỉnh sửa script
+  exec "$HQ/planner-loop.sh" "$NAME"
 done

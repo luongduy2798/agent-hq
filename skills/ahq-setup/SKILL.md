@@ -34,5 +34,8 @@ Thư mục hệ thống: `~/agent-hq` (gọi là HQ). Làm từng bước, kiể
 ## add-project
 Thêm dòng vào `projects.conf` (kiểm tra repo như bước 2), chạy `./install.sh` để cập nhật, rồi `./start.sh` để mở planner cho dự án mới.
 
+## add-group
+Nhiều repo riêng cần một planner chung (ví dụ app và server làm chung tính năng): mỗi repo vẫn là một dự án trong `projects.conf`. Thêm dòng `tên-nhóm|dự-án-a,dự-án-b` vào `groups.conf` (mẫu: `groups.example.conf`), rồi chạy `ahq planners`: đóng cửa sổ planner riêng của các dự án đó và mở `planner:<tên-nhóm>`. Hoặc dùng mục "Nhóm dự án" trong tab Cài đặt của app. Quy tắc: tên nhóm khác tên mọi dự án, ít nhất 2 dự án, mỗi dự án thuộc tối đa một nhóm. `ahq groups` báo dòng nào sai.
+
 ## check
 Chạy các kiểm tra ở bước 1 và 7, xem `logs/agent-hq.log`, `logs/launchd-*.log`, và `logs/*.err` mới nhất. Báo người dùng lỗi kèm cách sửa.

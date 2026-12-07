@@ -15,6 +15,7 @@ import {
   CONFIG_FIELDS,
   type EpicAction,
   type EpicInfo,
+  type Group,
   type Project,
 } from "../shared/types";
 import {
@@ -50,6 +51,7 @@ import {
   workerLogs,
   writeConfig,
   writeProjects,
+  writeGroups,
 } from "./hq";
 import {
   killAllTerminals,
@@ -188,6 +190,25 @@ function registerIpc() {
         })),
       );
       await run("/bin/bash", [join(hqDir(), "bin/ahq"), "sync-projects"]);
+      await run("/bin/bash", [join(hqDir(), "bin/ahq"), "planners"]);
+      return appState();
+    }),
+  );
+  ipcMain.handle(
+    "groups:save",
+    guard(async (_e, groups: Group[]) => {
+      if (!Array.isArray(groups)) throw new Error("Dữ liệu không hợp lệ");
+      writeGroups(
+        groups.map((g) => ({
+          name: String(g?.name ?? "").trim(),
+          projects: Array.isArray(g?.projects) ? g.projects.map((p) => String(p)) : [],
+        })),
+      );
+      // Mở planner của nhóm, đóng planner riêng của các dự án vừa vào nhóm (chỉ khi hệ thống đang chạy)
+      const result = await run("/bin/bash", [join(hqDir(), "bin/ahq"), "planners"], { timeout: 30000 });
+      if (result.code !== 0) throw new Error(`Đã lưu groups.conf nhưng ahq planners lỗi: ${result.output.slice(-400)}`);
+      // Gửi nhóm lên board để lọc theo nhóm (lỗi mạng không chặn việc lưu)
+      await run("/bin/bash", [join(hqDir(), "bin/ahq"), "sync-projects"]);
       return appState();
     }),
   );
@@ -249,8 +270,8 @@ function registerIpc() {
   );
   ipcMain.handle(
     "plan:open",
-    guard(async (_e, project: string) => {
-      const file = await planFile(String(project));
+    guard(async (_e, planner: string) => {
+      const file = await planFile(String(planner));
       const error = await shell.openPath(file);
       return { code: error ? 1 : 0, output: error || file };
     }),
@@ -263,7 +284,7 @@ function registerIpc() {
       if (action === "try" || action === "tryBack") return epicTry(String(project), String(epic), action === "tryBack");
       if (action === "cleanup" || action === "cleanupPreview")
         return epicCleanup(String(project), String(epic), action === "cleanupPreview");
-      const dir = epicWorktree(String(epic));
+      const dir = await epicWorktree(String(project), String(epic));
       if (!existsSync(dir)) throw new Error(`Chưa có worktree ${dir}`);
       if (action === "open") {
         const error = await shell.openPath(dir);

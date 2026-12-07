@@ -11,7 +11,8 @@ Task xong (Done) đã được hệ thống tự ghép (squash, mỗi task một
 1. Chọn epic:
    - Có tên ($ARGUMENTS) thì dùng epic đó.
    - Không có thì chạy `ahq epics` và hỏi người dùng epic nào (ưu tiên epic có `open` = 0).
-2. Xem kết quả. Worktree tích hợp là `worktrees/epic-<tên>` trong thư mục agent-hq (`ahq epics` có trường `worktree`):
+   - Planner nhóm (`$AHQ_GROUP`): epic cùng tên ở các repo là các mục riêng (trường `project`). Review từng repo; mọi lệnh `ahq pr`, `ahq try` bên dưới thêm `--project <dự án>`.
+2. Xem kết quả. Worktree tích hợp của epic là trường `worktree` trong `ahq epics` (thư mục `worktrees/epic/<dự án>/<tên>` của agent-hq; epic cũ có thể ở `worktrees/epic-<tên>`):
    ```
    git -C <worktree> log --oneline <nhánh chính>..HEAD     # mỗi task một commit "T-n: tên"
    git -C <worktree> diff --stat <nhánh chính>...HEAD

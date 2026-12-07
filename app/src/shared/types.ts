@@ -7,6 +7,51 @@ export interface Project {
   test: string;
 }
 
+/** Nhóm dự án (groups.conf): nhiều repo dùng chung một planner; mỗi dự án vẫn có task, epic, PR riêng. */
+export interface Group {
+  name: string;
+  projects: string[];
+}
+
+/** Lỗi của các nhóm (rỗng = hợp lệ). Cùng quy tắc với groups_list trong lib/common.sh. */
+export function groupErrors(groups: Group[], projectNames: string[]): string[] {
+  const errors: string[] = [];
+  const names = new Set<string>();
+  const used = new Map<string, string>();
+  for (const g of groups) {
+    const label = g.name || "(chưa đặt tên)";
+    if (!/^[\w.-]{1,40}$/.test(g.name)) errors.push(`Tên nhóm "${label}" chỉ gồm chữ, số, . _ - (tối đa 40 ký tự)`);
+    else if (projectNames.includes(g.name)) errors.push(`Tên nhóm "${g.name}" trùng tên một dự án`);
+    else if (names.has(g.name)) errors.push(`Trùng tên nhóm "${g.name}"`);
+    names.add(g.name);
+    if (g.projects.length < 2) errors.push(`Nhóm "${label}" cần ít nhất 2 dự án`);
+    for (const p of g.projects) {
+      if (!projectNames.includes(p)) errors.push(`Nhóm "${label}": không có dự án ${p}`);
+      else if (used.has(p)) errors.push(`Dự án ${p} đã thuộc nhóm "${used.get(p)}"`);
+      else used.set(p, label);
+    }
+  }
+  return errors;
+}
+
+/** Nhóm có hiệu lực: như groups_list của bash, bỏ nhóm sai quy tắc (xét lần lượt, nhóm đứng trước được giữ). */
+export function activeGroups(groups: Group[], projectNames: string[]): Group[] {
+  const kept: Group[] = [];
+  for (const g of groups) if (groupErrors([...kept, g], projectNames).length === 0) kept.push(g);
+  return kept;
+}
+
+/** Tên các planner: nhóm (ở vị trí dự án đầu tiên của nhóm) và dự án không thuộc nhóm, theo thứ tự projects.conf. */
+export function plannerNames(projects: Project[], groups: Group[]): string[] {
+  const active = activeGroups(groups, projects.map((p) => p.name));
+  const out: string[] = [];
+  for (const p of projects) {
+    const name = active.find((g) => g.projects.includes(p.name))?.name ?? p.name;
+    if (!out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
 import type { MachineModels } from "./models";
 import { CLAUDE_EFFORTS } from "./models";
 
@@ -95,6 +140,7 @@ export interface AppState {
   /** Plain values for normal keys; "" or "•••" (set) for secrets. */
   config: Record<string, string>;
   projects: Project[];
+  groups: Group[];
 }
 
 export interface ServiceStatus {
@@ -195,14 +241,16 @@ export interface AgentHQApi {
   chooseHqDir(): Promise<AppState>;
   saveConfig(values: Record<string, string>): Promise<AppState>;
   saveProjects(projects: Project[]): Promise<AppState>;
+  /** Ghi groups.conf rồi mở/đóng cửa sổ planner cho khớp (ahq planners). */
+  saveGroups(groups: Group[]): Promise<AppState>;
   pickRepo(): Promise<string | null>;
   /** Remove a saved project everywhere (board, planner, worktrees, state); the repo itself is untouched. */
   removeProject(name: string, deleteTasks: boolean): Promise<{ output: string; state: AppState }>;
   status(): Promise<SystemStatus>;
   run(action: Action): Promise<ActionResult>;
   dispatcher(): Promise<DispatcherInfo | null>;
-  /** Opens plans/<project>.md in the default editor. */
-  openPlan(project: string): Promise<ActionResult>;
+  /** Opens the plan file of a planner (plans/<project>.md, or plans/<group>.md) in the default editor. */
+  openPlan(planner: string): Promise<ActionResult>;
   workerLogs(): Promise<WorkerLog[]>;
   readLog(key: string): Promise<string>;
   boardSummary(): Promise<BoardSummary | null>;

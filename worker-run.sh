@@ -84,6 +84,27 @@ if [ ! -d "$WT" ]; then
 fi
 cd "$WT" || fail_task "Không vào được $WT"
 
+# Dự án thuộc nhóm (groups.conf): planner chung của nhóm, và code các repo cùng nhóm để đối chiếu (chỉ đọc).
+# Mỗi repo: worktree epic cùng tên nếu có, không thì worktree planner (nhánh chính), không thì thư mục repo.
+PLANNER=$(planner_of "$PROJECT")
+SIBLINGS=(); SIB_INFO=""
+if [ "$PLANNER" != "$PROJECT" ]; then
+  for m in $(group_members "$PLANNER"); do
+    [ "$m" = "$PROJECT" ] && continue
+    mdir=$(
+      load_project "$m"
+      w=""; [ -n "$EPIC" ] && w=$(epic_wt "$EPIC")
+      if [ -n "$w" ] && [ -d "$w" ]; then printf '%s' "$w"
+      elif [ -d "$HQ/worktrees/planner-$m" ]; then printf '%s' "$HQ/worktrees/planner-$m"
+      else printf '%s' "$REPO_DIR"; fi
+    )
+    [ -n "$mdir" ] && [ -d "$mdir" ] || continue
+    SIBLINGS+=("$mdir")
+    SIB_INFO="$SIB_INFO
+- $m: $mdir"
+  done
+fi
+
 INFO="Task $KEY: $NAME
 Dự án: $PROJECT ($REPO_DIR)
 Task ID: $KEY
@@ -92,7 +113,8 @@ ${EPIC:+Nhánh epic: $EPIC (trên máy). Khi bạn chạy ahq finish, nhánh tas
 }Vùng code của task: ${AREA:-không chỉ định, giữ thay đổi gọn trong phạm vi task}
 Mức tự chủ: $AUTONOMY
 Lệnh test: ${TEST_CMD:-tự tìm trong repo}
-Planner cần nhắn khi hỏi: planner-$PROJECT"
+Planner cần nhắn khi hỏi: planner-$PLANNER${SIB_INFO:+
+Repo khác cùng nhóm $PLANNER (CHỈ ĐỌC để đối chiếu API, dữ liệu; không sửa, task của repo đó do worker khác làm):$SIB_INFO}"
 
 # Model "codex" hoặc "codex/<model>": chạy Codex CLI thay cho Claude ("codex" dùng model trong config Codex). Ghi lại runner để lần chạy tiếp gọi đúng lệnh resume;
 # task đổi giữa Claude và Codex thì chạy mới (phiên cũ của bên kia không dùng được).
@@ -113,21 +135,31 @@ else
   # Tóm tắt của các task phụ thuộc (ahq finish), để worker biết task trước đã làm gì mà không phải đọc lại hết code.
   # Lấy từ state/, hoặc từ thân commit ghép "T-n: ..." trên nhánh epic của task đó nếu state đã dọn.
   DEP_NOTES=""
+  # Task phụ thuộc có thể thuộc repo khác cùng nhóm (vd app chờ server): đọc commit ở repo của chính task đó.
+  DEP_NOTES=""
   for d in $(printf '%s' "$page" | prop blocked_by | tr ',' ' '); do
     dkey=$(task_key "$d"); dtask=$(get_task "$d")
+    dproj=$(printf '%s' "$dtask" | prop project); depic=$(printf '%s' "$dtask" | prop epic)
+    drepo="$REPO_DIR"; dwhere="cùng repo, code đã có trong worktree"
+    if [ -n "$dproj" ] && [ "$dproj" != "$PROJECT" ] && project_names | grep -qxF "$dproj"; then
+      drepo=$(load_project "$dproj"; printf '%s' "$REPO_DIR")
+      dwt=$(load_project "$dproj"; [ -n "$depic" ] && epic_wt "$depic")
+      [ -n "$dwt" ] && [ -d "$dwt" ] || dwt="$drepo"
+      dwhere="repo $dproj, code ở $dwt, chỉ đọc"
+    fi
     dsum=$(cat "$HQ/state/$dkey.summary" 2>/dev/null)
     if [ -z "$dsum" ]; then
-      dref="--all"; depic=$(printf '%s' "$dtask" | prop epic)
-      [ -n "$depic" ] && git -C "$REPO_DIR" show-ref --verify -q "refs/heads/epic/${depic#epic/}" && dref="refs/heads/epic/${depic#epic/}"
+      dref="--all"
+      [ -n "$depic" ] && git -C "$drepo" show-ref --verify -q "refs/heads/epic/${depic#epic/}" && dref="refs/heads/epic/${depic#epic/}"
       # Chỉ khớp tiêu đề commit (không khớp dòng trong thân commit khác)
-      dsha=$(git -C "$REPO_DIR" log "$dref" --format='%H %s' --grep="^$dkey: " 2>/dev/null \
+      dsha=$(git -C "$drepo" log "$dref" --format='%H %s' --grep="^$dkey: " 2>/dev/null \
         | awk -v k="$dkey: " 'substr($0, 42, length(k)) == k { print $1; exit }')
-      [ -n "$dsha" ] && dsum=$(git -C "$REPO_DIR" log -1 --format=%b "$dsha" 2>/dev/null)
+      [ -n "$dsha" ] && dsum=$(git -C "$drepo" log -1 --format=%b "$dsha" 2>/dev/null)
     fi
     # Cắt theo ký tự (jq), không theo byte: dispatcher chạy với locale C nên cut -c làm vỡ chữ có dấu
     dsum=$(printf '%s' "$dsum" | tr '\n' ' ' | jq -Rrs '.[0:600]')
     DEP_NOTES="$DEP_NOTES
-- $dkey $(printf '%s' "$dtask" | prop name): ${dsum:-không có tóm tắt}"
+- $dkey $(printf '%s' "$dtask" | prop name) ($dwhere): ${dsum:-không có tóm tắt}"
   done
   PROMPT="$INFO
 
@@ -136,7 +168,7 @@ $SPEC${ANSWER:+
 
 Ghi chú thêm: $ANSWER}${DEP_NOTES:+
 
-Task làm trước mà task này phụ thuộc (code đã có trong worktree, đọc thêm khi cần):$DEP_NOTES}"
+Task làm trước mà task này phụ thuộc (đọc thêm code khi cần):$DEP_NOTES}"
 fi
 
 export AHQ_TASK_ID="$KEY" AHQ_PROJECT="$PROJECT"
@@ -248,9 +280,17 @@ else
   fi
   update_task "$ID" "$(kv session_id "$SID")" "$(kv branch "$BRANCH")" || say "Cảnh báo: không ghi được Session ID lên board"
   CEFF=$(effort_fit "$EFFORT" "low medium high xhigh max")
+  # Repo cùng nhóm: cho đọc (--add-dir), chặn sửa file ở đó. Luật Edit(...) áp cho mọi công cụ sửa file (cả Write);
+  # đường dẫn tuyệt đối trong luật quyền viết "//...".
+  SIB_ARGS=()
+  if [ "${#SIBLINGS[@]}" -gt 0 ]; then
+    SIB_ARGS=(--add-dir "${SIBLINGS[@]}" --disallowedTools)
+    for s in "${SIBLINGS[@]}"; do SIB_ARGS+=("Edit(/$s/**)"); done
+  fi
   claude_start_gap "$MODEL"
   # shellcheck disable=SC2086
   AHQ_ACTOR=worker claude -p "$PROMPT" $SESSION_ARGS \
+    ${SIB_ARGS[@]+"${SIB_ARGS[@]}"} \
     --name "$KEY" \
     --model "$MODEL" --effort "$CEFF" \
     --permission-mode auto \
@@ -303,12 +343,12 @@ elif [ "$STATUS" = "In progress" ]; then
   STATUS="Needs approval"
 fi
 say "Trạng thái cuối: $STATUS"
-# Worker Codex không có SendMessage: báo câu hỏi vào cửa sổ planner của dự án (ghi rõ nguồn)
+# Worker Codex không có SendMessage: báo câu hỏi vào cửa sổ planner của dự án hoặc nhóm (ghi rõ nguồn)
 if [ "$RUNNER" = codex ] && [ "$STATUS" = "Needs approval" ] \
-  && tmux list-windows -t planner -F '#W' 2>/dev/null | grep -qxF "$PROJECT"; then
+  && tmux list-windows -t planner -F '#W' 2>/dev/null | grep -qxF "$PLANNER"; then
   Q=$(get_task "$ID" | prop question | tr '\n' ' ')
-  tmux send-keys -t "planner:$PROJECT" -l "[Tin tự động từ worker $KEY (Codex), không phải người dùng] $KEY đang chờ trả lời: $Q (xử lý bằng skill ahq-answer)" \
-    && sleep 1 && tmux send-keys -t "planner:$PROJECT" Enter && say "Đã báo câu hỏi cho planner-$PROJECT"
+  tmux send-keys -t "planner:$PLANNER" -l "[Tin tự động từ worker $KEY (Codex, dự án $PROJECT), không phải người dùng] $KEY đang chờ trả lời: $Q (xử lý bằng skill ahq-answer)" \
+    && sleep 1 && tmux send-keys -t "planner:$PLANNER" Enter && say "Đã báo câu hỏi cho planner-$PLANNER"
 fi
 # Chạy dispatcher ngay: task phụ thuộc (hoặc vòng rebase) bắt đầu luôn
 kick 5

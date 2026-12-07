@@ -10,9 +10,17 @@ Hệ thống agent chạy tự động trên Mac, dùng được cho nhiều d�
 | **Board** ([agent-hq-board](https://github.com/luongduy2798/agent-hq-board)) | Service riêng (SQLite + web kanban), chạy trên Ubuntu hoặc local. Lưu trạng thái, phụ thuộc, câu hỏi, PR, chi phí. | Không dùng model |
 | **Bạn** | Giao mục tiêu, trả lời câu hỏi planner không tự quyết được, kiểm tra epic khi dev xong rồi tạo PR vào nhánh chính | |
 
-Ở xa máy Mac (ví dụ ở nhà): planner bật Remote Control (`PLANNER_REMOTE_CONTROL=1`, mặc định), nên mỗi planner hiện trên claude.ai/code và app Claude trên điện thoại với tên `planner-<dự án>`. Nhắn cho planner như ngồi ở máy: giao mục tiêu, hỏi tình hình, xem epic, tạo PR, `ahq dispatch` để task Ready chạy ngay. Board web dùng để xem và kéo task, trả lời câu hỏi của worker. Máy Mac cần bật và có mạng.
+Ở xa máy Mac (ví dụ ở nhà): planner bật Remote Control (`PLANNER_REMOTE_CONTROL=1`, mặc định), nên mỗi planner hiện trên claude.ai/code và app Claude trên điện thoại với tên `planner-<dự án>` (hoặc `planner-<nhóm>`). Nhắn cho planner như ngồi ở máy: giao mục tiêu, hỏi tình hình, xem epic, tạo PR, `ahq dispatch` để task Ready chạy ngay. Board web dùng để xem và kéo task, trả lời câu hỏi của worker. Máy Mac cần bật và có mạng.
 
-Mỗi dự án có planner riêng (một cửa sổ tmux, session Claude, file kế hoạch `plans/<dự án>.md`). Board, dispatcher và giới hạn `MAX_WORKERS` dùng chung: dispatcher chia lượt giữa các dự án, dự án đang chạy ít worker được ưu tiên, nên một dự án nhiều task không chiếm hết chỗ.
+Mỗi dự án có planner riêng (một cửa sổ tmux, session Claude, file kế hoạch `plans/<dự án>.md`), trừ dự án nằm trong nhóm (xem dưới). Board, dispatcher và giới hạn `MAX_WORKERS` dùng chung: dispatcher chia lượt giữa các dự án, dự án đang chạy ít worker được ưu tiên, nên một dự án nhiều task không chiếm hết chỗ.
+
+### Nhóm dự án (nhiều repo, một planner)
+Ví dụ app và server là hai repo git riêng nhưng hay làm chung tính năng. Mỗi repo vẫn là một dự án trong `projects.conf`, có task, epic, nhánh, PR riêng, nên team không phải đổi gì. Chỉ planner là chung.
+- Khai báo trong `groups.conf` (mẫu: `groups.example.conf`), dòng `tên-nhóm|dự-án-a,dự-án-b`, rồi chạy `ahq planners`. Hoặc dùng mục **Nhóm dự án** ở tab Cài đặt của app.
+- Planner nhóm chạy ở cửa sổ `planner:<nhóm>`, session `planner-<nhóm>`, file kế hoạch `plans/<nhóm>.md`. Code mỗi repo nằm ở thư mục con cùng tên.
+- Tính năng sửa cả hai repo: planner ghi hợp đồng API vào file kế hoạch, tạo epic cùng tên ở từng repo, và cho task phía dùng (app) `--blocked-by` task phía cung cấp (server). Phụ thuộc giữa hai dự án chạy như thường. Worker của repo này được đọc code repo kia (chỉ đọc).
+- Mỗi repo một PR. Planner nhắc thứ tự merge: phía cung cấp trước.
+- Quy tắc: tên nhóm khác tên mọi dự án, nhóm có ít nhất 2 dự án, mỗi dự án thuộc tối đa một nhóm. `ahq groups` liệt kê nhóm và báo dòng sai. Muốn xóa một dự án trong nhóm thì bỏ nó khỏi nhóm trước.
 
 ```
 Bạn ──/ahq-plan──▶ Planner ──ahq add──▶ Board (Ready / Waiting)
@@ -61,10 +69,11 @@ Cài tay:
 | Trả lời câu hỏi (Telegram báo) | Trả lời ngay trên board, nhắn planner của dự án đó, hoặc `ahq answer T-12 "..."` |
 | Lấy task từ Notion của team | Nhắn planner, ví dụ `/ahq-plan làm các task của tôi trong <link database Notion>`. Planner đọc qua Notion MCP (cần bật connector Notion cho Claude Code), tự chia việc, phụ thuộc, model rồi tạo task |
 | Xem worker | `tmux attach -t workers`; log: `tail -f ~/agent-hq/logs/T-<số>.log` |
-| Kiểm tra kết quả | Tab **Epic** trong app (diff, mở thư mục), hoặc thư mục `worktrees/epic-<tên>`. Xong thì `ahq pr <tên>` (hoặc nút Tạo PR) để tạo PR vào nhánh chính |
+| Kiểm tra kết quả | Tab **Epic** trong app (diff, mở thư mục), hoặc thư mục `worktrees/epic/<dự án>/<tên>` (trường `worktree` trong `ahq epics`). Xong thì `ahq pr <tên>` (hoặc nút Tạo PR) để tạo PR vào nhánh chính |
 | Thêm task vào epic đang làm | `/ahq-plan` như thường: planner thêm vào epic chưa merge. Epic đã có PR thì chạy lại `ahq pr <tên>` để cập nhật PR |
 | Thêm dự án | Thêm dòng vào `projects.conf`, rồi `./install.sh` |
-| Planner hội thoại mới | `rm state/planner-<dự án>.sid`, thoát planner (nó tự mở lại). Kế hoạch vẫn giữ |
+| Nhiều repo một planner | Thêm dòng vào `groups.conf`, rồi `ahq planners` (hoặc mục Nhóm dự án trong app) |
+| Planner hội thoại mới | `rm state/planner-<dự án hoặc nhóm>.sid`, thoát planner (nó tự mở lại). Kế hoạch vẫn giữ |
 | Tạm dừng / chạy lại | `./stop.sh` (dispatcher ngừng giao task, đóng planner và worker, task dở về Resume) / `./start.sh`. Khi tạm dừng, đăng nhập lại Mac cũng không tự chạy |
 | Gỡ | `./uninstall.sh` |
 
@@ -74,11 +83,11 @@ Từ điện thoại: SSH vào Mac (ví dụ qua Tailscale, bằng app Termius) 
 ## App Mac (Agent HQ)
 App Electron trong [app/](app) gom mọi thứ vào một cửa sổ:
 - **Board:** nhúng board web (đăng nhập một lần, app nhớ phiên).
-- **Planner:** chọn dự án (chấm xanh = planner đang chạy), xem repo, nhánh chính, mở file kế hoạch, terminal vào planner; mở planner nếu chưa chạy.
+- **Planner:** chọn dự án hoặc nhóm dự án (chấm xanh = planner đang chạy), xem repo, nhánh chính, mở file kế hoạch, terminal vào planner; mở planner nếu chưa chạy.
 - **Workers:** lọc theo dự án, log từng task (nhóm theo dự án, kèm model/effort), terminal vào worker đang chạy.
 - **Hệ thống:** một trạng thái tổng (Đang chạy / Đã tạm dừng / Chưa chạy đủ) kèm đúng nút cần bấm (Dừng hoặc Start), lượt dispatcher tới, chi tiết tmux/launchd/board, nút Cài lại.
 - **Board:** thanh trên có đếm ngược tới lượt dispatcher và nút **Chạy dispatcher ngay**: task kéo sang Ready trên web chạy luôn, không phải đợi lượt 2 phút. Dashboard web cũng hiện "Lượt tới" (đưa chuột vào để xem các lượt gần đây), vì dispatcher báo mỗi lượt chạy lên board.
-- **Cài đặt:** sửa `config.env` và `projects.conf`.
+- **Cài đặt:** sửa `config.env`, `projects.conf` và nhóm dự án (`groups.conf`).
 
 Đóng cửa sổ thì app vẫn nằm trên thanh menu (chữ **AHQ**, kèm số câu hỏi đang chờ). App báo bằng thông báo macOS khi có task cần trả lời hoặc bị lỗi.
 
@@ -98,11 +107,11 @@ Backlog ─(planner viết spec)─▶ Waiting ─(phụ thuộc Done)─▶ Rea
 ```
 - **Review** = worker đã dev xong, đang được ghép (squash) vào nhánh epic trên máy, chỉ trong vài giây. **Done** = đã ghép vào epic. Task phụ thuộc chạy ngay sau đó và có sẵn code này.
 - Ghép bị conflict (task khác đã ghép trước) thì task về **Resume** để worker `git rebase epic/<tên>`. Quá 2 lần thì chuyển Needs approval; sửa tay rồi chạy `ahq merge <mã>`.
-- Không có PR cho từng task. Cả epic xong thì bạn được báo, kiểm tra trong `worktrees/epic-<tên>` hoặc tab Epic của app, rồi tạo một PR bằng `ahq pr <tên>`.
+- Không có PR cho từng task. Cả epic xong thì bạn được báo, kiểm tra trong `worktrees/epic/<dự án>/<tên>` hoặc tab Epic của app, rồi tạo một PR bằng `ahq pr <tên>`.
 - **Dọn dẹp** (tự động, chỉ dọn thứ tạo lại được):
   - Task Done/Cancelled: dispatcher xóa worktree `worktrees/T-<số>` và nhánh `task/*` đã ghép vào epic. Lỗi thì lượt sau dọn lại.
   - Chạy thử ở repo chính: nút **Thử ở repo chính** trong tab Epic (hoặc `ahq try <tên>`) đưa thư mục repo của dự án sang code mới nhất của epic (detached HEAD), nên chạy được như mọi khi với .env, node_modules, IDE, extension đã load. Repo phải không có thay đổi chưa commit. **Cập nhật bản thử** lấy thêm task mới ghép vào; **Về main** (`ahq try --back`) trả repo về nhánh cũ. Epic đang được thử thì không bị dọn.
-  - Epic đã merge hết vào nhánh chính (PR đã merge, hoặc merge tay) và không còn task mở: được dọn ngay khi hệ thống thấy PR epic vừa chuyển sang đã merge (lúc app mở tab Epic hoặc planner xem epic, PR được kiểm tra lại mỗi phút), và cứ 30 phút dispatcher chạy `ahq cleanup --all` để dọn nốt (hoặc bấm **Dọn epic** trong tab Epic). Lệnh này xóa worktree `worktrees/epic-<tên>`, nhánh `epic/<tên>` và nhánh task trên máy lẫn origin, log thô `logs/T-<số>.jsonl`, rồi ghi một dòng tổng kết vào mục "Epic đã xong" của `plans/<dự án>.md`. Xem trước bằng `ahq cleanup <tên> --dry-run`. Kết quả ghi ở `logs/cleanup.log`.
+  - Epic đã merge hết vào nhánh chính (PR đã merge, hoặc merge tay) và không còn task mở: được dọn ngay khi hệ thống thấy PR epic vừa chuyển sang đã merge (lúc app mở tab Epic hoặc planner xem epic, PR được kiểm tra lại mỗi phút), và cứ 30 phút dispatcher chạy `ahq cleanup --all` để dọn nốt (hoặc bấm **Dọn epic** trong tab Epic). Lệnh này xóa worktree tích hợp của epic, nhánh `epic/<tên>` và nhánh task trên máy lẫn origin, log thô `logs/T-<số>.jsonl`, rồi ghi một dòng tổng kết vào mục "Epic đã xong" của file kế hoạch (`plans/<dự án>.md`, hoặc `plans/<nhóm>.md`). Xem trước bằng `ahq cleanup <tên> --dry-run`. Kết quả ghi ở `logs/cleanup.log`.
   - Log `logs/T-*` không đổi quá `LOG_KEEP_DAYS` ngày (mặc định 30) bị xóa; `logs/agent-hq.log` giữ 5000 dòng cuối.
   - Giữ lại để vẫn còn ngữ cảnh: task trên board (spec, câu hỏi, trả lời, lịch sử), commit squash trong nhánh chính ("T-n: tên" kèm tóm tắt), PR trên GitHub, file kế hoạch, `logs/T-<số>.log`, transcript của worker (`~/.claude/projects`). `ahq reject` một task đã dọn sẽ tạo lại worktree cùng đường dẫn nên worker vẫn resume được.
 - **Resume** chạy lại worker bằng `--resume <session>`, nên worker nhớ những gì đã làm. Planner có thể nâng model khi trả lời.
@@ -155,10 +164,10 @@ agent-hq/
 ├── lib/common.sh             hàm dùng chung (board API, dự án, Telegram)
 ├── skills/                   6 skill (install.sh copy vào ~/.claude/skills)
 ├── templates/                quyền planner/worker, mẫu kế hoạch
-├── plans/<dự án>.md          kế hoạch và quyết định của từng dự án
+├── plans/<dự án>.md          kế hoạch và quyết định của từng dự án (hoặc nhóm: plans/<nhóm>.md)
 ├── dispatcher.sh  worker-run.sh  planner-loop.sh  start.sh  stop.sh
 ├── install.sh  uninstall.sh  notify.sh
-├── config.env  projects.conf (tạo khi cài)
+├── config.env  projects.conf (tạo khi cài)  groups.conf (nhóm dự án, tùy chọn)
 └── logs/  state/  worktrees/ (tạo khi chạy)
 ```
 

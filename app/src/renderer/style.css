@@ -254,6 +254,13 @@ h2 {
 .page.scroll {
   overflow: auto;
 }
+/* Vỏ giữ tab Cài đặt trong cây: phải co theo khung để .page.scroll cuộn được */
+.keep-tab:not([hidden]) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .page.scroll > :not(.toolbar) {
   margin-left: 16px;
   margin-right: 16px;
@@ -864,6 +871,39 @@ pre.diff .del {
   gap: 8px;
   align-items: center;
   margin: 4px 0;
+}
+
+/* Nhóm dự án */
+.projects.groups td:first-child {
+  width: 200px;
+}
+.projects.groups td:last-child {
+  width: 1%;
+}
+.group-members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 4px 0;
+}
+.group-members .check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  cursor: pointer;
+}
+.group-members .check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.group-problems {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  color: var(--warn);
+  font-size: 13px;
 }
 
 /* ---------- Theme v2: nền tối ấm, nhấn đất nung ---------- */

@@ -17,6 +17,8 @@ import {
   type DispatcherInfo,
   type EpicDiff,
   type EpicInfo,
+  type Group,
+  groupErrors,
   type Project,
   type SystemStatus,
   type WorkerLog,
@@ -174,8 +176,23 @@ export async function writeProjects(projects: Project[]) {
       throw new Error(`${p.name}: lệnh test không được chứa | hoặc xuống dòng`);
     const repo = p.path.replace(/^~(?=\/|$)/, homedir());
     const origin = await run("git", ["-C", repo, "remote", "get-url", "origin"]);
-    if (origin.code !== 0)
-      throw new Error(`${p.name}: ${repo} không phải git repo có remote origin`);
+    if (origin.code !== 0) {
+      // Repo trong Desktop/Documents: macOS chặn khi app chưa được cấp quyền (mỗi lần cài bản build mới phải cấp lại)
+      const denied = /not permitted|permission denied/i.test(origin.output);
+      throw new Error(
+        `${p.name}: không đọc được remote origin của ${repo}` +
+          (origin.output ? ` (${origin.output.split("\n").pop()})` : "") +
+          (denied
+            ? ". macOS đang chặn app đọc thư mục này: mở Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Tệp và thư mục (hoặc Toàn quyền truy cập ổ đĩa), bật cho Agent HQ rồi lưu lại"
+            : ""),
+      );
+    }
+  }
+  // Nhóm dự án tham chiếu theo tên: không bỏ hay đổi tên dự án đang thuộc nhóm, không đặt tên dự án trùng tên nhóm
+  for (const g of readGroups()) {
+    if (seen.has(g.name)) throw new Error(`Tên dự án ${g.name} trùng tên một nhóm dự án`);
+    const missing = g.projects.find((name) => !seen.has(name));
+    if (missing) throw new Error(`Dự án ${missing} đang thuộc nhóm ${g.name}: bỏ khỏi nhóm trước`);
   }
   const file = join(hqDir(), "projects.conf");
   const header = existsSync(file)
@@ -184,6 +201,37 @@ export async function writeProjects(projects: Project[]) {
         .filter((line) => line.trimStart().startsWith("#"))
     : ["# Danh sách dự án. Mỗi dòng: tên|đường dẫn repo|nhánh chính|lệnh test"];
   const body = projects.map((p) => `${p.name}|${p.path}|${p.branch}|${p.test}`);
+  writeFileSync(file, [...header, ...body].join("\n") + "\n");
+}
+
+// ---------- groups.conf (nhóm dự án: tên|dự án,dự án) ----------
+export function readGroups(): Group[] {
+  const file = join(hqDir(), "groups.conf");
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .map((line) => line.replace(/[ \t\r]/g, ""))
+    .filter((line) => line && !line.startsWith("#"))
+    .map((line) => {
+      const [name = "", list = ""] = line.split("|");
+      return { name, projects: list.split(",").filter(Boolean) };
+    });
+}
+
+export function writeGroups(groups: Group[]) {
+  const clean = groups.map((g) => ({ name: g.name.trim(), projects: [...new Set(g.projects)] }));
+  const errors = groupErrors(clean, readProjects().map((p) => p.name));
+  if (errors.length) throw new Error(errors.join("; "));
+  const file = join(hqDir(), "groups.conf");
+  const header = existsSync(file)
+    ? readFileSync(file, "utf8")
+        .split("\n")
+        .filter((line) => line.trimStart().startsWith("#"))
+    : [
+        "# Nhóm dự án: nhiều repo dùng chung một planner. Mỗi dòng: tên nhóm|dự án,dự án",
+        "# Mỗi dự án vẫn có task, epic, PR riêng. Sửa xong chạy: ahq planners",
+      ];
+  const body = clean.map((g) => `${g.name}|${g.projects.join(",")}`);
   writeFileSync(file, [...header, ...body].join("\n") + "\n");
 }
 
@@ -204,6 +252,7 @@ export function appState(): AppState {
     configExists: existsSync(join(dir, "config.env")),
     config,
     projects: valid ? readProjects() : [],
+    groups: valid ? readGroups() : [],
   };
 }
 
@@ -351,12 +400,14 @@ function projectFor(name: string) {
   if (!project) throw new Error(`Không có dự án ${name} trong projects.conf`);
   return { ...project, repo: project.path.replace(/^~(?=\/|$)/, homedir()) };
 }
-/** plans/<dự án>.md (ahq plan tạo từ mẫu nếu chưa có). */
-export async function planFile(projectName: string) {
-  projectFor(projectName);
-  const file = join(hqDir(), "plans", `${projectName}.md`);
-  if (!existsSync(file)) await run("/bin/bash", [join(hqDir(), "bin/ahq"), "plan", "--project", projectName]);
-  if (!existsSync(file)) throw new Error(`Chưa có ${file}`);
+/** File kế hoạch của một planner: plans/<dự án>.md, hoặc plans/<nhóm>.md (ahq plan tạo từ mẫu nếu chưa có). */
+export async function planFile(planner: string) {
+  const isGroup = readGroups().some((g) => g.name === planner);
+  if (!isGroup) projectFor(planner);
+  const result = await run("/bin/bash", [join(hqDir(), "bin/ahq"), "plan", isGroup ? "--group" : "--project", planner]);
+  const file = result.output.trim().split("\n").pop() ?? "";
+  if (result.code !== 0 || !file.endsWith(".md") || !existsSync(file))
+    throw new Error(result.output || `Chưa có file kế hoạch của ${planner}`);
   return file;
 }
 
@@ -365,8 +416,15 @@ function epicName(epic: string) {
   if (!NAME.test(name)) throw new Error("Tên epic không hợp lệ");
   return name;
 }
-export const epicWorktree = (epic: string) =>
-  join(hqDir(), "worktrees", `epic-${epicName(epic)}`);
+/** Worktree tích hợp của epic (worktrees/epic/<dự án>/<tên>, epic cũ: worktrees/epic-<tên>): hỏi ahq để khớp đúng quy tắc. */
+export async function epicWorktree(projectName: string, epic: string) {
+  projectFor(projectName);
+  const result = await run("/bin/bash", [join(hqDir(), "bin/ahq"), "_epic-wt", epicName(epic), projectName]);
+  const dir = result.output.trim().split("\n").pop() ?? "";
+  if (result.code !== 0 || !dir.startsWith(join(hqDir(), "worktrees") + "/"))
+    throw new Error(result.output || "Không tìm được worktree của epic");
+  return dir;
+}
 
 export async function listEpics(): Promise<EpicInfo[]> {
   // Các dự án chạy song song

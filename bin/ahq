@@ -6,9 +6,11 @@ source "$HQ/lib/common.sh"
 usage() {
 cat <<'EOF'
 ahq projects                            Liệt kê dự án (projects.conf)
-ahq sync-projects                       Đẩy danh sách dự án lên board
-ahq plan [--project P]                  In đường dẫn file kế hoạch của dự án (tạo nếu chưa có)
-ahq list [--all] [STATUS]               Task đang mở của dự án hiện tại (--all: mọi dự án)
+ahq sync-projects                       Đẩy danh sách dự án và nhóm dự án lên board
+ahq groups                              Liệt kê nhóm dự án (groups.conf: nhiều repo dùng chung một planner)
+ahq planners                            Mở/đóng cửa sổ planner cho khớp dự án và nhóm (sau khi sửa projects.conf, groups.conf)
+ahq plan [--project P | --group G]      In đường dẫn file kế hoạch (tạo nếu chưa có). Dự án trong nhóm dùng file của nhóm
+ahq list [--project P | --all] [STATUS] Task đang mở của dự án hiện tại, hoặc của cả nhóm (--all: mọi dự án)
 ahq show ID                             Chi tiết task (ID: 12 hoặc T-12)
 ahq add --name "..." --spec "..." [--project P] [--epic epic/x] [--area "..."]
        [--blocked-by ID,ID] [--model haiku|sonnet|opus|codex|codex/<model>] [--effort low|medium|high|xhigh|max|ultra]
@@ -53,6 +55,7 @@ ahq notify "tin nhắn"                   Gửi Telegram
 ahq open                                In địa chỉ web của board
 
 Dự án hiện tại = biến AHQ_PROJECT, hoặc dự án duy nhất trong projects.conf.
+Planner nhóm (biến AHQ_GROUP): lệnh theo dự án cần --project; list và epics gộp các dự án trong nhóm.
 STATUS: Backlog, Waiting, Ready, In progress, Needs approval, Resume, Review, Done, Failed, Cancelled
 EOF
 }
@@ -64,9 +67,13 @@ current_project() {
 }
 require_project() { # require_project [TÊN]
   local p="${1:-$(current_project)}"
+  [ -n "$p" ] || [ -z "$AHQ_GROUP" ] \
+    || die "Planner nhóm $AHQ_GROUP: cần --project <dự án> ($(group_members "$AHQ_GROUP" | paste -sd, - | sed 's/,/, /g'))"
   [ -n "$p" ] || die "Có nhiều dự án: cần --project hoặc đặt AHQ_PROJECT ($(project_names | tr '\n' ' '))"
   load_project "$p"
 }
+# Dự án của planner nhóm đang chạy (AHQ_GROUP), mỗi dòng một dự án; trống nếu không ở planner nhóm
+group_scope() { [ -n "$AHQ_GROUP" ] && [ -z "$AHQ_PROJECT" ] && group_members "$AHQ_GROUP"; }
 
 # Thử epic ở repo chính: state/try-<dự án> ghi "prev=<nhánh trước khi thử>" và "epic=<tên>"
 try_file() { printf '%s/state/try-%s' "$HQ" "$PROJECT"; }
@@ -243,11 +250,12 @@ cleanup_epic_run() {
   done
   rm -f "$HQ/state/epic-$PROJECT-$name.done"
 
-  # Ghi lại vào file kế hoạch để planner vẫn nắm được epic này
-  plan="$HQ/plans/$PROJECT.md"
+  # Ghi lại vào file kế hoạch (của nhóm nếu dự án thuộc nhóm) để planner vẫn nắm được epic này
+  plan="$HQ/plans/$(planner_of "$PROJECT").md"
   if [ -f "$plan" ]; then
     grep -q '^## Epic đã xong' "$plan" || printf '\n## Epic đã xong\n' >> "$plan"
-    printf -- '- %s: %s đã merge vào %s và được dọn.%s Task: %s\n' "$(date +%F)" "$head" "$BASE_BRANCH" \
+    printf -- '- %s: %s%s đã merge vào %s và được dọn.%s Task: %s\n' "$(date +%F)" "$head" \
+      "$([ "$(planner_of "$PROJECT")" != "$PROJECT" ] && printf ' (%s)' "$PROJECT")" "$BASE_BRANCH" \
       "${urls:+ PR: $urls.}" "$list" >> "$plan"
   fi
   log "[$PROJECT] dọn $head (đã merge)"
@@ -261,23 +269,71 @@ case "$cmd" in
 
   sync-projects)
     names=$(project_names | jq -R . | jq -sc '{names: .}')
-    api PUT projects "$names" | jq -r 'join(" ")' ;;
+    out=$(api PUT projects "$names") || exit 1
+    printf '%s' "$out" | jq -r 'join(" ")'
+    # Nhóm hợp lệ trong groups.conf, để board lọc theo nhóm. Board cũ chưa có /api/groups thì chỉ cảnh báo.
+    grp=$(groups_list | jq -R 'split("|") | {name: .[0], projects: (.[1] | split(","))}' | jq -sc '{groups: .}')
+    api PUT groups "$grp" >/dev/null 2>&1 || echo "Cảnh báo: board chưa nhận nhóm dự án (cập nhật agent-hq-board để lọc theo nhóm)" >&2 ;;
 
   plan)
-    if [ "$1" = "--project" ]; then require_project "$2"; else require_project ""; fi
-    f="$HQ/plans/$PROJECT.md"
-    if [ ! -f "$f" ]; then
-      mkdir -p "$HQ/plans"
-      { echo "# Kế hoạch: $PROJECT"; echo; echo "Repo: $REPO_DIR | nhánh chính: $BASE_BRANCH | test: ${TEST_CMD:-?}"; echo; cat "$HQ/templates/plan.md"; } > "$f"
+    # Dự án thuộc nhóm dùng chung file kế hoạch của nhóm (plans/<nhóm>.md)
+    g=""
+    case "$1" in
+      --group) is_group "$2" || die "Không có nhóm '$2' trong groups.conf"; g="$2" ;;
+      --project) require_project "$2"; g=$(group_of "$PROJECT") ;;
+      *) if [ -n "$(group_scope)" ]; then g="$AHQ_GROUP"; else require_project ""; g=$(group_of "$PROJECT"); fi ;;
+    esac
+    mkdir -p "$HQ/plans"
+    if [ -n "$g" ]; then
+      f="$HQ/plans/$g.md"
+      if [ ! -f "$f" ]; then
+        {
+          echo "# Kế hoạch nhóm: $g"; echo
+          echo "Nhiều repo dùng chung một planner. Mỗi dự án là một repo riêng: task, epic, PR riêng (ahq ... --project <dự án>)."
+          for p in $(group_members "$g"); do
+            load_project "$p"
+            echo "- $p: repo $REPO_DIR | nhánh chính: $BASE_BRANCH | test: ${TEST_CMD:-?}$([ -f "$HQ/plans/$p.md" ] && echo " | kế hoạch cũ: plans/$p.md")"
+          done
+          echo
+          echo "## Hợp đồng giữa các repo"
+          echo "<!-- API, dữ liệu, mã lỗi các repo đã thống nhất. Spec của task hai phía dẫn về đây. -->"
+          echo
+          cat "$HQ/templates/plan.md"
+        } > "$f"
+      fi
+    else
+      f="$HQ/plans/$PROJECT.md"
+      if [ ! -f "$f" ]; then
+        { echo "# Kế hoạch: $PROJECT"; echo; echo "Repo: $REPO_DIR | nhánh chính: $BASE_BRANCH | test: ${TEST_CMD:-?}"; echo; cat "$HQ/templates/plan.md"; } > "$f"
+      fi
     fi
     echo "$f" ;;
 
+  groups)
+    groups_list | awk -F'|' '{printf "%-20s %s\n", $1, $2}'
+    if [ -f "$HQ/groups.conf" ]; then
+      bad=$(grep -vE '^[[:space:]]*(#|$)' "$HQ/groups.conf" | tr -d ' \t\r' | cut -d'|' -f1 | grep -vxF -f <(group_names; echo '#'))
+      [ -z "$bad" ] || echo "Bỏ qua (sai quy tắc: tên trùng dự án, dưới 2 dự án, dự án không có hoặc đã thuộc nhóm khác): $(printf '%s' "$bad" | paste -sd' ' -)" >&2
+    fi ;;
+
+  planners)
+    sync_planner_windows
+    echo "Planner: $(planner_names | paste -sd' ' -)" ;;
+
   list)
-    filter="$(current_project)"
-    if [ "$1" = "--all" ]; then filter=""; shift; fi
+    filter="$(current_project)"; scope=$(group_scope)
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --all) filter=""; scope=""; shift ;;
+        --project) require_project "$2"; filter="$PROJECT"; scope=""; shift 2 ;;
+        *) break ;;
+      esac
+    done
     if [ -n "$1" ]; then q="status=$(uri "$1")"; else q="open=1"; fi
     [ -n "$filter" ] && q="$q&project=$(uri "$filter")"
     out=$(api GET "tasks?$q") || exit 1
+    # Planner nhóm: task của mọi dự án trong nhóm
+    [ -n "$scope" ] && out=$(printf '%s' "$out" | jq -c --arg s "$scope" '($s | split("\n")) as $p | [.[] | select(.project as $x | $p | index($x))]')
     printf '%s' "$out" | print_rows ;;
 
   show)
@@ -314,7 +370,7 @@ case "$cmd" in
   ask)
     proj=$(get_task "$1" | prop project)
     update_task "$1" "$(kv question "$2")" "$(kv status "Needs approval")" "$(kvb escalated false)" \
-      && echo "Đã ghi câu hỏi cho $(task_key "$1"). Hãy nhắn câu hỏi cho session 'planner-${proj:-$AHQ_PROJECT}' rồi kết thúc." ;;
+      && echo "Đã ghi câu hỏi cho $(task_key "$1"). Hãy nhắn câu hỏi cho session 'planner-$(planner_of "${proj:-$AHQ_PROJECT}")' rồi kết thúc." ;;
 
   answer)
     id="$1"; ans="$2"; shift 2
@@ -339,7 +395,7 @@ $msg
 
 Câu hỏi của worker: $q
 
-Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$proj, hoặc: ahq answer $(task_key "$id") \"...\""
+Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), hoặc: ahq answer $(task_key "$id") \"...\""
     update_task "$id" "$(kvb escalated true)" && echo "Đã báo người dùng." ;;
 
   finish|review)
@@ -372,7 +428,8 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$proj, hoặc: ahq answer $
     echo "epic/$name sẵn sàng trên máy ($PROJECT). Worktree kiểm tra: $(epic_wt "$name")" ;;
 
   epics)
-    if [ "$1" = "--project" ]; then projs="$2"; else projs="$(current_project)"; [ -n "$projs" ] || projs=$(project_names); fi
+    if [ "$1" = "--project" ]; then projs="$2"
+    else projs="$(current_project)"; [ -n "$projs" ] || projs=$(group_scope); [ -n "$projs" ] || projs=$(project_names); fi
     for p in $projs; do
       load_project "$p"
       tasks=$(api GET "tasks?project=$(uri "$p")") || exit 1
@@ -513,6 +570,7 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
         *) target="${1#epic/}"; CLEANUP_VERBOSE=1; shift ;;
       esac
     done
+    [ -n "$projs" ] || projs=$(group_scope)
     [ -n "$projs" ] || { require_project ""; projs="$PROJECT"; }
     for p in $projs; do
       load_project "$p"
@@ -586,6 +644,9 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
   _refresh-prs) # nội bộ: ahq epics gọi ở nền
     load_project "$1"; refresh_prs ;;
 
+  _epic-wt) # nội bộ (app): đường dẫn worktree tích hợp của epic: ahq _epic-wt EPIC DỰ_ÁN
+    load_project "$2"; epic_wt "$1"; echo ;;
+
   remove-project)
     name=""; del=""; skip_board=""
     while [ $# -gt 0 ]; do
@@ -598,6 +659,9 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
     done
     [ -n "$name" ] || die "Dùng: ahq remove-project NAME [--delete-tasks] [--skip-board]"
     case "$name" in *[!A-Za-z0-9._-]*) die "Tên dự án không hợp lệ: $name" ;; esac
+    # Planner nhóm đang dùng worktree của dự án này (lệnh này xóa mọi worktree của repo)
+    g=$(group_of "$name")
+    [ -z "$g" ] || die "Dự án $name đang thuộc nhóm $g: bỏ khỏi nhóm trước (groups.conf, hoặc mục Nhóm dự án trong app)."
     # Repo của dự án: theo projects.conf, hoặc (dự án đã bỏ khỏi conf) theo worktree planner còn sót
     repo=""
     if project_names | grep -qxF "$name"; then

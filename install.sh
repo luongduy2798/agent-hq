@@ -91,6 +91,6 @@ ok "dispatcher mỗi ${DISPATCH_INTERVAL:-120}s, tự chạy khi đăng nhập"
 
 echo
 echo "Xong. Tiếp theo:"
-echo "  tmux attach -t planner     (mỗi dự án một cửa sổ; Ctrl+B rồi số để chuyển; Ctrl+B rồi D để thoát xem)"
+echo "  tmux attach -t planner     (mỗi dự án hoặc nhóm dự án một cửa sổ; Ctrl+B rồi số để chuyển; Ctrl+B rồi D để thoát xem)"
 echo "  Lần đầu mỗi planner: chấp nhận tin tưởng thư mục nếu được hỏi."
 echo "  Thêm vào ~/.zshrc:  export PATH=\"$HQ/bin:\$PATH\""

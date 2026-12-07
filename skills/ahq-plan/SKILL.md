@@ -11,7 +11,7 @@ Mục tiêu: $ARGUMENTS
 Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn không tự code tính năng.
 
 ## 0. Chuẩn bị
-- Dự án hiện tại: `echo $AHQ_PROJECT`. Nếu trống, chạy `ahq projects` và hỏi người dùng đây là dự án nào, rồi dùng `--project <tên>` cho mọi lệnh `ahq`.
+- Dự án hiện tại: `echo $AHQ_PROJECT`. Có `$AHQ_GROUP` thì bạn là planner nhóm: xem mục "Planner nhóm" ở cuối. Cả hai đều trống thì chạy `ahq projects` và hỏi người dùng đây là dự án nào, rồi dùng `--project <tên>` cho mọi lệnh `ahq`.
 - Đọc kế hoạch và các quyết định đã chốt: `cat "$(ahq plan)"`.
 - Xem task đang mở để tránh trùng: `ahq list`.
 - Xem task nháp ở Backlog (tạo trên web): `ahq list Backlog`. Nếu mục tiêu trùng với task Backlog nào thì dùng chính task đó: viết lại spec và chuyển trạng thái bằng `ahq update <ID> --spec "..." --model ... --effort ... --status Ready` (hoặc `--blocked-by ... --status Waiting`), thay vì tạo task mới.
@@ -75,3 +75,17 @@ Task Done nghĩa là dev xong và đã được tự ghép vào nhánh epic trê
 
 ## 6. Ghi vào plan
 Cập nhật file `ahq plan`: mục tiêu, epic, danh sách task (mã thật, phụ thuộc), các quyết định mới kèm ngày. Báo người dùng ngắn gọn: đã tạo bao nhiêu task, task nào chạy trước, chỗ nào cần họ để ý.
+
+## Planner nhóm (có `$AHQ_GROUP`)
+Nhóm gồm nhiều repo git riêng (ví dụ app và server), dùng chung một planner. Mỗi repo vẫn là một dự án riêng: task, epic, nhánh, PR riêng. Team không phải đổi gì.
+- Code mỗi repo nằm ở thư mục con cùng tên dự án trong thư mục hiện tại (chỉ đọc). Lấy code mới nhất: `git -C <dự án> fetch -q origin && git -C <dự án> checkout -q --detach origin/<nhánh chính>`.
+- Mọi lệnh theo dự án phải có `--project <dự án>`: `ahq add`, `ahq epic`, `ahq pr`, `ahq try`. Mỗi task chỉ sửa một repo. `ahq list`, `ahq epics`, `ahq cleanup` tự gộp các dự án trong nhóm.
+- File kế hoạch (`ahq plan`) là của cả nhóm. Ghi rõ dự án ở từng epic và task.
+- **Tính năng cần sửa nhiều repo:**
+  1. Chốt hợp đồng giữa các repo trước: endpoint, dữ liệu gửi và nhận, mã lỗi. Ghi vào mục "Hợp đồng giữa các repo" của file kế hoạch.
+  2. Tạo epic **cùng tên** ở từng repo: `ahq epic <tên> --project <server>` và `ahq epic <tên> --project <app>`.
+  3. Chia task riêng cho từng repo (`--project`). Spec của cả hai phía chép phần hợp đồng liên quan, để worker không phải đoán.
+  4. Task phía dùng (app) gọi API mới thì `--blocked-by` task phía cung cấp (server). Phụ thuộc giữa hai dự án chạy như thường: task chờ tới khi task kia Done, và prompt worker có tóm tắt của task kia kèm đường dẫn code repo đó (chỉ đọc).
+  5. Phần không phụ thuộc nhau (UI dùng dữ liệu giả, migration) thì cho chạy song song.
+  6. Mỗi repo một PR (`ahq pr <tên> --project <dự án>`). Báo người dùng thứ tự merge: phía cung cấp trước.
+- Worker của một repo được đọc code repo kia trong nhóm (để đối chiếu), không được sửa.

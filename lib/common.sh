@@ -34,6 +34,67 @@ load_project() {
   TEST_CMD=$(printf '%s' "$line" | cut -d'|' -f4-)
 }
 
+# ---------- Nhóm dự án (groups.conf: tên nhóm|dự án,dự án): một planner chung cho nhiều repo ----------
+# Mỗi dự án trong nhóm vẫn là dự án riêng (repo, epic, PR, task riêng); chỉ planner là chung.
+# groups_list: các dòng hợp lệ "nhóm|a,b". Bỏ qua dòng sai: tên nhóm không hợp lệ hoặc trùng tên dự án/nhóm khác,
+# dưới 2 dự án, dự án không có trong projects.conf, dự án đã thuộc nhóm đứng trước.
+groups_list() {
+  [ -f "$HQ/groups.conf" ] || return 0
+  grep -vE '^[[:space:]]*(#|$)' "$HQ/groups.conf" | tr -d ' \t\r' \
+    | awk -F'|' -v names="$(project_names | paste -sd'|' -)" '
+      BEGIN { n = split(names, a, "|"); for (i = 1; i <= n; i++) proj[a[i]] = 1 }
+      {
+        g = $1
+        if (g !~ /^[A-Za-z0-9_.-]+$/ || length(g) > 40 || (g in proj) || (g in seen)) next
+        m = split($2, mem, ","); ok = (m >= 2)
+        for (i = 1; i <= m && ok; i++) {
+          p = mem[i]
+          if (!(p in proj) || (p in used) || ((NR, p) in here)) ok = 0
+          here[NR, p] = 1
+        }
+        if (!ok) next
+        for (i = 1; i <= m; i++) used[mem[i]] = 1
+        seen[g] = 1; print g "|" $2
+      }'
+}
+group_names() { groups_list | cut -d'|' -f1; }
+is_group() { [ -n "$1" ] && group_names | grep -qxF "$1"; }
+# group_members NHÓM: mỗi dòng một dự án
+group_members() { groups_list | awk -F'|' -v g="$1" '$1 == g { n = split($2, m, ","); for (i = 1; i <= n; i++) print m[i]; exit }'; }
+# group_of DỰ_ÁN: tên nhóm chứa dự án (trống nếu không thuộc nhóm nào)
+group_of() { groups_list | awk -F'|' -v p="$1" '{ n = split($2, m, ","); for (i = 1; i <= n; i++) if (m[i] == p) { print $1; exit } }'; }
+# planner_of DỰ_ÁN: tên planner phụ trách dự án (tên nhóm, hoặc chính dự án). Cửa sổ tmux planner:<tên>, session planner-<tên>.
+planner_of() { local g; g=$(group_of "$1"); printf '%s' "${g:-$1}"; }
+# planner_names: các planner cần chạy (nhóm và dự án lẻ), theo thứ tự projects.conf
+planner_names() {
+  local p
+  for p in $(project_names); do planner_of "$p"; echo; done | awk 'NF && !seen[$0]++'
+}
+# sync_planner_windows: phiên tmux "planner" có đúng mỗi planner một cửa sổ. Mở cửa sổ còn thiếu, đóng cửa sổ không còn
+# dùng (vd dự án vừa được đưa vào nhóm). Session Claude (state/planner-<tên>.sid) giữ nguyên để mở lại vẫn resume được.
+# Chưa có phiên "planner" (hệ thống đang dừng) thì không làm gì, trừ khi gọi kèm --create (start.sh).
+sync_planner_windows() {
+  local want have n
+  want=$(planner_names)
+  [ -n "$want" ] || return 0
+  [ "$1" = --create ] || tmux has-session -t planner 2>/dev/null || return 0
+  for n in $want; do
+    if ! tmux has-session -t planner 2>/dev/null; then
+      tmux new-session -d -s planner -n "$n" "$(printf '%q ' "$HQ/planner-loop.sh" "$n")" && echo "Mở planner $n"
+    elif ! tmux list-windows -t planner -F '#W' | grep -qxF "$n"; then
+      tmux new-window -d -t planner: -n "$n" "$(printf '%q ' "$HQ/planner-loop.sh" "$n")" && echo "Mở planner $n"
+    fi
+  done
+  have=$(tmux list-windows -t planner -F '#W' 2>/dev/null)
+  for n in $have; do
+    printf '%s\n' "$want" | grep -qxF "$n" && continue
+    # Chỉ đóng cửa sổ planner của agent-hq (dự án vừa vào nhóm, nhóm đã xóa), không đụng cửa sổ người dùng tự mở
+    project_names | grep -qxF "$n" || [ -f "$HQ/state/planner-$n.sid" ] || continue
+    tmux kill-window -t "planner:$n" 2>/dev/null && echo "Đóng planner $n (không còn dùng)"
+  done
+  return 0
+}
+
 log() { echo "[$(date '+%F %T')] $*" >> "$HQ/logs/agent-hq.log"; [ -n "$VERBOSE" ] && echo "$*" >&2; return 0; }
 die() { echo "Lỗi: $*" >&2; exit 1; }
 
@@ -135,8 +196,19 @@ repo_unlock() {
   return 0
 }
 
-# Worktree tích hợp của epic (đang checkout epic/<tên>). Người dùng kiểm tra kết quả ở đây.
-epic_wt() { printf '%s/worktrees/epic-%s' "$HQ" "${1#epic/}"; }
+# Worktree tích hợp của epic (đang checkout epic/<tên>) của dự án đang nạp. Người dùng kiểm tra kết quả ở đây.
+# worktrees/epic/<dự án>/<tên>: hai dự án có epic trùng tên (vd app và server trong một nhóm) không dùng chung worktree.
+# Epic tạo trước khi đổi (worktrees/epic-<tên>) vẫn dùng chỗ cũ, nếu đó đúng là worktree của repo dự án này.
+epic_wt() {
+  local name="${1#epic/}" old c r
+  old="$HQ/worktrees/epic-$name"
+  if [ -d "$old" ] && [ -n "$REPO_DIR" ]; then
+    c=$(git -C "$old" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+    r=$(git -C "$REPO_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+    [ -n "$c" ] && [ "$c" = "$r" ] && { printf '%s' "$old"; return; }
+  fi
+  printf '%s/worktrees/epic/%s/%s' "$HQ" "$PROJECT" "$name"
+}
 
 # ensure_epic TÊN: có nhánh epic/<tên> trên máy và worktree tích hợp. Chỉ fetch khi tạo mới.
 ensure_epic() {
@@ -157,6 +229,7 @@ ensure_epic() {
   fi
   if [ ! -d "$wt" ]; then
     git -C "$REPO_DIR" worktree prune 2>/dev/null
+    mkdir -p "$(dirname "$wt")"
     if ! err=$(git -C "$REPO_DIR" worktree add -q "$wt" "epic/$name" 2>&1); then
       repo_unlock
       echo "Không tạo được worktree $wt: $err (nếu bạn đang checkout epic/$name ở thư mục repo, hãy chuyển sang nhánh khác)" >&2

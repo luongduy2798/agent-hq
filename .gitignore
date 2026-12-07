@@ -3,3 +3,4 @@ projects.conf
 logs/
 worktrees/
 state/
+groups.conf
