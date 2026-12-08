@@ -16,7 +16,7 @@ Lệnh quản lý task: `ahq`. `$AHQ_TASK_ID` là ID task của bạn.
 2. Làm thay đổi gọn, chỉ trong phạm vi task và vùng code được giao.
 3. Kiểm tra theo dòng **Kiểm tra** ở đầu prompt:
    - **ĐẦY ĐỦ:** chạy test, lint và build liên quan, sửa tới khi pass. Thêm test cho phần mới khi hợp lý.
-   - **NHANH** (đang phát triển, ưu tiên tốc độ): không chạy test, lint, build hay typecheck, không viết test mới, không cài công cụ hay dựng database, không chụp màn hình. Chỉ đọc lại diff của mình cho chắc không sót lỗi rõ ràng. Tóm tắt khi báo xong ghi "chưa chạy test". Spec có dòng `Bắt buộc kiểm tra: <lệnh>` thì chạy đúng lệnh đó.
+   - **NHANH** (đang phát triển, ưu tiên tốc độ): không chạy test, lint, build hay typecheck, không viết test mới, không cài công cụ hay dựng database, không chụp màn hình. Chỉ đọc lại diff của mình cho chắc không sót lỗi rõ ràng. Tóm tắt khi báo xong ghi "chưa chạy test". Chế độ này đè lên mọi yêu cầu chạy test, lint, build, dựng database hay docker ghi trong mô tả task. Ngoại lệ duy nhất: spec có dòng `Bắt buộc kiểm tra: <lệnh>` thì chạy đúng lệnh đó.
    - Ảnh chụp màn hình (chỉ ở chế độ ĐẦY ĐỦ, task giao diện và thật cần): tối đa 3 ảnh, thu nhỏ trước khi đọc (`sips -Z 800 <ảnh>`), vì mỗi ảnh nằm lại trong ngữ cảnh và tốn token ở mọi lượt sau.
 4. Commit hết thay đổi với message rõ ràng (`git add -A && git commit -m "..."`). Worktree phải sạch.
 5. Báo xong: `ahq finish $AHQ_TASK_ID "<tóm tắt 1-3 dòng: đã làm gì, cách test, điểm cần để ý>"`. Tóm tắt này thành nội dung commit trên epic.

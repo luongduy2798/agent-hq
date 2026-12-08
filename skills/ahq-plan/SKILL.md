@@ -29,11 +29,11 @@ Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn khôn
   - B cần code của A thì B blocked by A.
   - Hai task sửa cùng file hoặc cùng module cũng phải xếp tuần tự, để tránh conflict.
   - Còn lại cho chạy song song.
-- **Spec phải tự đủ:** worker không biết gì về cuộc trò chuyện này. Spec gồm mục tiêu, điều kiện hoàn thành, test cần pass, file nên xem, và các quyết định liên quan trong plan.
+- **Spec phải tự đủ:** worker không biết gì về cuộc trò chuyện này. Spec gồm mục tiêu, điều kiện hoàn thành, test cần pass (chỉ ở chế độ `full`), file nên xem, và các quyết định liên quan trong plan.
 - **Spec gọn:** chỉ chép phần hợp đồng liên quan tới task, không dán bối cảnh hay hợp đồng của cả epic (spec nằm trong prompt nên tốn token ở mọi lượt của worker). Cần thêm bối cảnh thì ghi đường dẫn file kế hoạch hoặc docs để worker tự đọc khi cần.
 - Không dặn worker cài công cụ hay tự tải toolchain. Máy thiếu công cụ thì báo người dùng.
 - **Chép logic từ repo hoặc code cũ:** ghi rõ đường dẫn file, hàm hoặc thư mục cần đọc (bạn đã xem lúc lập kế hoạch), để worker không phải clone và đọc cả repo.
-- **Chế độ kiểm tra** (`ahq checks`): ở chế độ `fast` worker không chạy test, lint, build để làm task cho nhanh. Task rủi ro (migration, sửa dữ liệu thật, auth, tiền) thì thêm một dòng `Bắt buộc kiểm tra: <lệnh>` vào spec, worker sẽ chạy đúng lệnh đó. Ở chế độ `full` không cần.
+- **Chế độ kiểm tra** (`ahq checks`, xem trước khi viết spec): ở chế độ `fast` worker không chạy test, lint, build để làm task cho nhanh. Khi đó spec **không** ghi phần "test cần pass", lệnh test, hay dặn dựng database/docker. Task rủi ro (migration, sửa dữ liệu thật, auth, tiền) mà bạn thấy cần kiểm tra thì chỉ thêm một dòng `Bắt buộc kiểm tra: <lệnh ngắn nhất đủ dùng>`, worker sẽ chạy đúng lệnh đó. Ở chế độ `full` thì ghi test cần pass như bình thường.
 
 ## 3. Chọn model, effort, mức tự chủ
 Chọn theo phần việc worker **còn phải tự thiết kế hoặc tìm ra**, không theo chủ đề. Bạn đã đọc code và chốt hợp đồng chi tiết (schema, endpoint, thuật toán, mã lỗi) thì phần khó đã xong ở bước lập kế hoạch: worker chỉ làm theo, dùng sonnet, kể cả task auth hay migration.

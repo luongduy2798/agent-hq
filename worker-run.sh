@@ -108,7 +108,7 @@ fi
 # Chế độ kiểm tra (WORKER_CHECKS): nhanh khi đang phát triển, đầy đủ khi cần chặt
 CHECKS=$(checks_mode)
 if [ "$CHECKS" = fast ]; then
-  CHECK_INFO="Kiểm tra: NHANH (đang phát triển, ưu tiên làm task cho nhanh). Không chạy test, lint, build hay typecheck; không viết test mới; không cài công cụ hay dựng database; không chụp màn hình. Đọc lại diff của mình, commit, rồi ahq finish (tóm tắt ghi \"chưa chạy test\"). Ngoại lệ: spec có dòng \"Bắt buộc kiểm tra: <lệnh>\" thì chạy đúng lệnh đó."
+  CHECK_INFO="Kiểm tra: NHANH (đang phát triển, ưu tiên làm task cho nhanh). Không chạy test, lint, build hay typecheck; không viết test mới; không cài công cụ hay dựng database; không chụp màn hình. Đọc lại diff của mình, commit, rồi ahq finish (tóm tắt ghi \"chưa chạy test\"). Chế độ này đè lên mọi yêu cầu chạy test, lint, build, dựng database hay docker ghi trong mô tả task: bỏ qua hết. Ngoại lệ duy nhất: spec có dòng \"Bắt buộc kiểm tra: <lệnh>\" thì chạy đúng lệnh đó."
 else
   CHECK_INFO="Kiểm tra: ĐẦY ĐỦ. Chạy test, lint, build liên quan, sửa tới khi pass. Lệnh test: ${TEST_CMD:-tự tìm trong repo}"
 fi
