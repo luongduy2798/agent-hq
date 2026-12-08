@@ -228,6 +228,40 @@ epic_wt() {
 }
 
 # ensure_epic TÊN: có nhánh epic/<tên> trên máy và worktree tích hợp. Chỉ fetch khi tạo mới.
+# Hook git của repo (vd husky pre-push chạy test, build) chạy trong worktree epic khi ahq pr push từ đó, nên cần
+# node_modules. File lock giống repo chính: mượn node_modules của repo chính (symlink, chỉ đọc), không cài gì.
+# Epic đổi thư viện (file lock khác): cài riêng trong worktree, chỉ cài lại khi file lock đổi tiếp.
+prep_node_modules() {
+  local wt="$1" lock="" f hash stamp hp
+  # Thư mục hook sinh ra lúc cài (vd husky: core.hooksPath=.husky/_, bị gitignore) chỉ có ở repo chính:
+  # chép sang worktree, không thì git bỏ qua hook khi push
+  hp=$(git -C "$REPO_DIR" config core.hooksPath 2>/dev/null)
+  case "$hp" in
+    ""|/*) ;;
+    *) [ -d "$REPO_DIR/$hp" ] && [ ! -e "$wt/$hp" ] && mkdir -p "$(dirname "$wt/$hp")" && cp -R "$REPO_DIR/$hp" "$wt/$hp" ;;
+  esac
+  [ -f "$wt/package.json" ] || return 0
+  for f in package-lock.json yarn.lock pnpm-lock.yaml; do [ -f "$wt/$f" ] && { lock="$f"; break; }; done
+  [ -n "$lock" ] || return 0
+  if [ -d "$REPO_DIR/node_modules" ] && cmp -s "$wt/$lock" "$REPO_DIR/$lock"; then
+    [ -L "$wt/node_modules" ] && return 0
+    [ -e "$wt/node_modules" ] && rm -rf "${wt:?}/node_modules"
+    ln -s "$REPO_DIR/node_modules" "$wt/node_modules"
+    return 0
+  fi
+  [ -L "$wt/node_modules" ] && rm -f "$wt/node_modules"
+  hash=$(shasum "$wt/$lock" | cut -d' ' -f1)
+  stamp="$wt/node_modules/.ahq-lock"
+  [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$hash" ] && return 0
+  echo "Thư viện của epic khác repo chính ($lock): cài node_modules trong $wt, lần đầu sẽ lâu hơn"
+  case "$lock" in
+    package-lock.json) (cd "$wt" && npm ci --no-audit --no-fund) ;;
+    yarn.lock)         (cd "$wt" && yarn install --frozen-lockfile) ;;
+    pnpm-lock.yaml)    (cd "$wt" && pnpm install --frozen-lockfile) ;;
+  esac >&2 || { echo "Cài node_modules trong $wt thất bại" >&2; return 1; }
+  printf '%s' "$hash" > "$stamp"
+}
+
 ensure_epic() {
   local name="${1#epic/}" wt err
   case "$name" in ''|*[!A-Za-z0-9._-]*) echo "Tên epic không hợp lệ: $1" >&2; return 1 ;; esac
@@ -336,7 +370,7 @@ epic_check_done() {
     touch "$flag"
     log "[$proj] $epic dev xong"
     if [ "${AUTO_PR:-1}" = 1 ]; then
-      notify "✅ [$proj] $epic dev xong, PR vào $BASE_BRANCH đã sẵn (chưa merge). Kiểm tra ở tab Epic trong app hoặc $(epic_wt "$name"), merge khi bạn muốn."
+      notify "✅ [$proj] $epic dev xong, đang tạo PR vào $BASE_BRANCH (không tự merge; tạo lỗi sẽ có tin báo riêng). Kiểm tra ở tab Epic trong app hoặc $(epic_wt "$name"), merge khi bạn muốn."
     else
       notify "✅ [$proj] $epic dev xong. Kiểm tra ở $(epic_wt "$name") (hoặc tab Epic trong app), rồi tạo PR: ahq pr $name --project $proj"
     fi

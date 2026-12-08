@@ -565,7 +565,16 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
         echo "$head không còn thay đổi nào chưa vào $BASE_BRANCH: không cần PR mới"; exit 0
       fi
     fi
-    git -C "$REPO_DIR" push -q -u origin "refs/heads/$head:refs/heads/$head" || die "git push $head thất bại"
+    # Epic: push từ worktree epic, để hook git của repo (vd husky chạy test, build) kiểm tra đúng code epic,
+    # không phụ thuộc thư mục repo chính đang ở nhánh hay commit nào
+    pushdir="$REPO_DIR"
+    if [ -n "$name" ]; then
+      wt=$(epic_wt "$name")
+      [ -d "$wt" ] || ensure_epic "$name" || exit 1
+      prep_node_modules "$wt" || die "Không chuẩn bị được node_modules cho hook git trong $wt"
+      pushdir="$wt"
+    fi
+    git -C "$pushdir" push -q -u origin "refs/heads/$head:refs/heads/$head" || die "git push $head thất bại"
     # Task của PR này: đã Done, chưa gắn PR nào (hoặc gắn chính PR đang mở)
     mine='[.[] | select(.status == "Done") | select((.pr // "") == "" or .pr == $u)]'
     body="Tạo tự động bởi agent-hq. Không tự merge: bạn merge khi muốn.

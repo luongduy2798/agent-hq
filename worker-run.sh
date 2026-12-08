@@ -391,7 +391,9 @@ fi
 kick 5
 # Tạo hoặc cập nhật PR vào nhánh chính (không merge). Người dùng merge lúc nào cũng được.
 if [ "$STATUS" = "Done" ] && [ "${AUTO_PR:-1}" = 1 ]; then
-  ahq pr "${EPIC:-$KEY}" --project "$PROJECT" 2>&1 | tee -a "$LOGT" \
-    || notify "⚠️ [$PROJECT] Không tạo được PR cho ${EPIC:-$KEY}. Xem $LOGT"
+  ahq pr "${EPIC:-$KEY}" --project "$PROJECT" 2>&1 | tee -a "$LOGT"
+  # Mã lỗi của ahq pr, không phải của tee (vd hook husky chặn push vì test, build lỗi)
+  [ "${PIPESTATUS[0]}" = 0 ] \
+    || notify "⚠️ [$PROJECT] Không tạo hoặc cập nhật được PR cho ${EPIC:-$KEY} (hook git trước khi push có thể đã báo lỗi test, build). Xem $LOGT"
 fi
 sleep 3
