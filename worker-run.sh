@@ -1,7 +1,17 @@
 #!/bin/bash
 # Chạy 1 worker cho 1 task (dispatcher gọi trong cửa sổ tmux).
 # Dùng: worker-run.sh <TASK_ID> <new|resume>
-HQ="$(cd "$(dirname "$0")" && pwd)"
+HQ="${AHQ_RUN_HQ:-$(cd "$(dirname "$0")" && pwd)}"
+# Chạy từ một bản sao: bash đọc script dần trong lúc chạy, nên sửa (hoặc git pull) worker-run.sh khi worker
+# đang chạy sẽ làm worker đó dừng giữa chừng (task kẹt ở Review vì bước ghép epic không chạy).
+if [ -z "$AHQ_RUN_COPY" ]; then
+  mkdir -p "$HQ/state/run"
+  find "$HQ/state/run" -name 'worker-run.*.sh' -mtime +2 -delete 2>/dev/null
+  copy="$HQ/state/run/worker-run.$$.sh"
+  cp "$0" "$copy" && AHQ_RUN_COPY="$copy" AHQ_RUN_HQ="$HQ" exec /bin/bash "$copy" "$@"
+fi
+trap 'rm -f "$AHQ_RUN_COPY"' EXIT
+export -n AHQ_RUN_COPY AHQ_RUN_HQ
 source "$HQ/lib/common.sh"
 export AHQ_ACTOR=dispatcher
 
