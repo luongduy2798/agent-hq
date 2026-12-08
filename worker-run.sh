@@ -89,10 +89,35 @@ if [ ! -d "$WT" ]; then
   else
     ERR=$(git -C "$REPO_DIR" worktree add -q -b "$BRANCH" "$WT" "$FROM" 2>&1)
   fi || { repo_unlock; fail_task "Không tạo được worktree: $ERR"; }
+  # Task giải conflict với nhánh chính (ahq epic-fix tạo): bắt đầu sẵn lượt merge để worker chỉ việc giải conflict
+  SYNC_REF=$(printf '%s\n' "$SPEC" | sed -n 's/^Đồng bộ nhánh chính: *\(origin\/[^ ]*\).*/\1/p' | head -n1)
+  if [ -n "$SYNC_REF" ]; then
+    git -C "$REPO_DIR" fetch -q origin 2>>"$LOGT"
+    if git -C "$WT" merge -q --no-ff --no-edit -m "Merge $SYNC_REF mới nhất vào $EPIC" "$SYNC_REF" >>"$LOGT" 2>&1; then
+      say "Ghép $SYNC_REF vào $BRANCH không conflict (đã commit merge)"
+    else
+      say "Đang dở lượt merge $SYNC_REF: $(git -C "$WT" diff --name-only --diff-filter=U | wc -l | tr -d ' ') file conflict"
+    fi
+  fi
   repo_unlock
   say "Worktree: $WT (nhánh $BRANCH, tách từ $FROM)"
 fi
+SYNC_REF=$(printf '%s\n' "$SPEC" | sed -n 's/^Đồng bộ nhánh chính: *\(origin\/[^ ]*\).*/\1/p' | head -n1)
 cd "$WT" || fail_task "Không vào được $WT"
+# node_modules và thư mục hook git (husky) cho worktree task: file lock giống repo chính thì mượn node_modules của
+# repo chính (symlink), khác thì hệ thống tự cài trong worktree. Nhờ vậy worker chạy được lint/test, và hook
+# pre-commit chạy ngay khi worker commit (lỗi lint lộ ra ở đây thay vì lúc ghép vào epic).
+NM_INFO=""
+if prep_node_modules "$WT" >>"$LOGT" 2>&1; then
+  if [ -L "$WT/node_modules" ]; then
+    NM_INFO="node_modules trong worktree là liên kết CHỈ ĐỌC tới node_modules của repo chính: dùng để chạy lint, test, build. KHÔNG chạy npm/yarn/pnpm install, ci hay add (sẽ ghi đè vào repo chính). Cần thêm thư viện thì dừng lại và hỏi (ahq ask)."
+  elif [ -d "$WT/node_modules" ]; then
+    NM_INFO="node_modules đã được hệ thống cài sẵn trong worktree theo lockfile của nhánh. Không cần cài lại."
+  fi
+else
+  NM_INFO="Hệ thống không cài được node_modules cho worktree (xem $LOGT). Không tự chạy npm install/ci (registry cần quyền máy không có); làm phần không cần node_modules và ghi rõ trong tóm tắt là chưa chạy được lint/test."
+  say "Cảnh báo: không chuẩn bị được node_modules cho $WT"
+fi
 
 # Dự án thuộc nhóm (groups.conf): planner chung của nhóm, và code các repo cùng nhóm để đối chiếu (chỉ đọc).
 # Mỗi repo: worktree epic cùng tên nếu có, không thì worktree planner (nhánh chính), không thì thư mục repo.
@@ -127,8 +152,11 @@ INFO="Task $KEY: $NAME
 Dự án: $PROJECT ($REPO_DIR)
 Task ID: $KEY
 Thư mục làm việc: $WT (git worktree, nhánh $BRANCH)
-Repo chính $REPO_DIR là môi trường người dùng đang dùng: KHÔNG ghi gì vào đó, kể cả node_modules. Không symlink node_modules (hay thư mục nào) từ repo chính sang worktree, không chạy npm/yarn/pnpm install trong repo chính. Cần cài gói để chạy test, build thì cài ngay trong worktree (vd npm ci); thêm thư viện thì chỉ sửa package.json và lockfile trong worktree.
+Repo chính $REPO_DIR là môi trường người dùng đang dùng: KHÔNG ghi gì vào đó, kể cả node_modules. Không tự symlink thư mục nào từ repo chính sang worktree, không chạy npm/yarn/pnpm install trong repo chính.
+${NM_INFO:+$NM_INFO
+}Repo có hook git (vd husky pre-commit chạy eslint): commit bị hook chặn thì sửa lỗi rồi commit lại, KHÔNG dùng --no-verify.
 ${EPIC:+Nhánh epic: $EPIC (trên máy). Khi bạn chạy ahq finish, nhánh task được tự ghép vào epic.
+}${SYNC_REF:+Task ghép nhánh chính: worktree đã được bắt đầu merge $SYNC_REF (nếu còn file conflict, git status sẽ liệt kê). Giải conflict, git add, git commit --no-edit để hoàn tất merge. KHÔNG rebase, không squash, không git merge --abort: nhánh này phải giữ commit merge thì PR epic mới hết conflict.
 }Vùng code của task: ${AREA:-không chỉ định, giữ thay đổi gọn trong phạm vi task}
 Mức tự chủ: $AUTONOMY
 $CHECK_INFO
@@ -307,6 +335,9 @@ else
     for s in "${SIBLINGS[@]}"; do SIB_ARGS+=("Edit(/$s/**)"); done
   fi
   claude_start_gap "$MODEL"
+  # Quyền của worker lấy từ template mỗi lần chạy, để luật mới có hiệu lực mà không cần chạy lại install.sh
+  sed "s#__HQ__#$HQ#g" "$HQ/templates/worker-settings.json" > "$HQ/state/worker-settings.json.$$" \
+    && mv "$HQ/state/worker-settings.json.$$" "$HQ/state/worker-settings.json"
   # shellcheck disable=SC2086
   AHQ_ACTOR=worker claude -p "$PROMPT" $SESSION_ARGS \
     ${SIB_ARGS[@]+"${SIB_ARGS[@]}"} \
@@ -360,7 +391,11 @@ STATUS=$(get_task "$ID" | prop status)
 if [ "$STATUS" = "Review" ]; then
   # Dev xong: ghép vào epic trên máy ngay (conflict thì trả về worker rebase)
   merge_into_epic "$ID" 2>&1 | tee -a "$LOGT"
+  MERGE_RC=${PIPESTATUS[0]}
   STATUS=$(get_task "$ID" | prop status)
+  # Lỗi không tự xử lý được (không tạo được worktree epic, mất nhánh...): task kẹt ở Review, phải báo người dùng
+  [ "$MERGE_RC" = 1 ] && [ "$STATUS" = Review ] && \
+    notify "⚠️ [$PROJECT] $KEY dev xong nhưng không ghép được vào ${EPIC:-epic}. Xem log: $LOGT. Sửa xong thì chạy: ahq merge $KEY"
 elif [ "$STATUS" = "In progress" ] && [ -n "$LIMIT_MSG" ]; then
   # Không hỏi planner: task về Resume, dispatcher chờ tới lúc reset rồi chạy tiếp (cùng phiên, đủ ngữ cảnh)
   UNTIL=$(limit_reset_epoch "$LIMIT_MSG")
@@ -394,6 +429,6 @@ if [ "$STATUS" = "Done" ] && [ "${AUTO_PR:-1}" = 1 ]; then
   ahq pr "${EPIC:-$KEY}" --project "$PROJECT" 2>&1 | tee -a "$LOGT"
   # Mã lỗi của ahq pr, không phải của tee (vd hook husky chặn push vì test, build lỗi)
   [ "${PIPESTATUS[0]}" = 0 ] \
-    || notify "⚠️ [$PROJECT] Không tạo hoặc cập nhật được PR cho ${EPIC:-$KEY} (hook git trước khi push có thể đã báo lỗi test, build). Xem $LOGT"
+    || notify "⚠️ [$PROJECT] Không tạo hoặc cập nhật được PR cho ${EPIC:-$KEY}. Tab Epic > Kiểm tra để xem nguyên nhân, Sửa để tạo task sửa trong epic. Log: $LOGT"
 fi
 sleep 3

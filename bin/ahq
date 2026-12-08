@@ -35,9 +35,8 @@ ahq pr EPIC|ID [--project P]            Push epic (hoặc nhánh task không có
 ahq cleanup [EPIC] [--project P | --all] [--dry-run]
                                        Dọn epic đã merge hết vào nhánh chính: worktree, nhánh trên máy và origin,
                                        log thô (.jsonl); ghi tổng kết vào file kế hoạch. Task trên board giữ nguyên
-ahq epic-merged EPIC --via "PR #5" [--project P] [--undo]
-                                       Đánh dấu code của epic đã vào nhánh chính qua PR khác (squash lại, sửa conflict
-                                       ở nhánh khác): app hiện "đã vào main", ahq cleanup dọn được epic này
+ahq epic-check EPIC [--project P]       Vì sao PR của epic chưa merge được: conflict, check CI lỗi, hook chặn push (nút Kiểm tra ở tab Epic)
+ahq epic-fix EPIC [--project P]         Tạo một task sửa ngay trong epic theo nguyên nhân trên (nút Sửa ở tab Epic). Xong thì PR tự cập nhật
 ahq try EPIC [--project P]              Đưa thư mục repo chính sang code mới nhất của epic để chạy thử (detached HEAD;
                                        giữ file không track như .env, node_modules). Chạy lại để cập nhật bản thử.
 ahq try --back [--project P]           Đưa repo chính về nhánh trước khi thử
@@ -69,6 +68,114 @@ current_project() {
   if [ -n "$AHQ_PROJECT" ]; then printf '%s' "$AHQ_PROJECT"; return; fi
   [ "$(project_names | grep -c .)" -eq 1 ] && project_names | head -n1
 }
+# ---------- PR của epic: một luồng duy nhất ----------
+# Dev xong -> ahq pr (luôn ra PR của epic) -> ahq epic-check (nguyên nhân PR chưa merge được) -> ahq epic-fix (tạo
+# task sửa ngay trong epic) -> task xong tự ghép vào epic, PR tự cập nhật -> merge -> tự dọn.
+FIX_MARK="Sửa PR epic:"
+SYNC_MARK="Đồng bộ nhánh chính:"
+epic_state() { printf '%s' "$HQ/state/epic-$PROJECT-$1"; }
+
+# Lệnh kiểm tra cần chạy cho task sửa: lệnh trong hook pre-push của repo (vd husky), không có thì TEST_CMD
+epic_check_cmd() {
+  local wt="$1" f cmd=""
+  for f in "$wt/.husky/pre-push" "$wt/.githooks/pre-push"; do
+    [ -f "$f" ] || continue
+    cmd=$(grep -vE '^\s*(#|$)' "$f" | grep -vE '^\s*\. ' | paste -sd'&' - | sed 's/&/ \&\& /g')
+    [ -n "$cmd" ] && break
+  done
+  printf '%s' "${cmd:-$TEST_CMD}"
+}
+
+# epic_check TÊN: vì sao PR của epic chưa merge được. Ghi state/epic-<dự án>-<tên>.check.json, in tóm tắt.
+epic_check() {
+  local name="$1" head="epic/$1" st pr out conflicts="[]" perr="" json
+  st=$(epic_state "$name")
+  git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$head" || { echo "Không có nhánh $head trên máy" >&2; return 1; }
+  git -C "$REPO_DIR" fetch -q origin "$BASE_BRANCH" 2>/dev/null
+  pr=$(cd "$REPO_DIR" && gh pr list --head "$head" --state open \
+        --json number,state,url,mergeable,mergeStateStatus,statusCheckRollup -q '.[0] // empty' 2>/dev/null)
+  [ -n "$pr" ] || pr=null
+  # Conflict với nhánh chính, tính trên máy (không cần worktree): merge-tree trả 1 và liệt kê file conflict
+  if ! out=$(git -C "$REPO_DIR" merge-tree --write-tree --name-only "origin/$BASE_BRANCH" "$head" 2>/dev/null); then
+    conflicts=$(printf '%s\n' "$out" | sed '1d' | sed '/^$/,$d' | jq -R . | jq -sc 'map(select(length > 0))')
+  fi
+  [ -s "$st.pr-error" ] && perr=$(cat "$st.pr-error")
+  json=$(jq -n --argjson pr "$pr" --argjson conflicts "$conflicts" --arg perr "$perr" --arg base "$BASE_BRANCH" '
+    ($pr // {}) as $p
+    | [($p.statusCheckRollup // [])[]
+       | select((.conclusion // "" | IN("FAILURE","TIMED_OUT","CANCELLED","ACTION_REQUIRED","STARTUP_FAILURE"))
+                or (.state // "" | IN("FAILURE","ERROR")))
+       | {name: (.name // .context // "check"), url: (.detailsUrl // .targetUrl // "")}] as $failed
+    | ([($p.statusCheckRollup // [])[] | select((.status // "" | IN("QUEUED","IN_PROGRESS","PENDING","WAITING"))
+        or (.state // "" | IN("PENDING","EXPECTED")))] | length > 0) as $pending
+    | (if $perr != "" then "push"
+       elif ($conflicts | length) > 0 or $p.mergeable == "CONFLICTING" then "conflict"
+       elif ($failed | length) > 0 then "checks"
+       else null end) as $cause
+    | {at: now | floor,
+       pr: (if $pr then {number: $p.number, url: $p.url, mergeable: $p.mergeable, mergeStateStatus: $p.mergeStateStatus} else null end),
+       conflicts: $conflicts, failing_checks: $failed, checks_pending: $pending,
+       push_error: (if $perr == "" then null else $perr end),
+       cause: $cause,
+       summary: (if $cause == "push" then "Push bị hook trước khi push chặn (test, build lỗi), chưa tạo hoặc cập nhật được PR"
+         elif $cause == "conflict" then "Conflict với " + $base + (if ($conflicts | length) > 0 then " ở " + ($conflicts | join(", ")) else "" end)
+         elif $cause == "checks" then "Check CI lỗi: " + ($failed | map(.name) | join(", "))
+         elif $pr == null then "Chưa có PR mở cho epic"
+         elif $pending then "Check CI đang chạy"
+         elif $p.mergeable == "UNKNOWN" then "GitHub đang tính khả năng merge, kiểm tra lại sau ít giây"
+         else "Merge được: mở PR để merge" end)}')
+  printf '%s\n' "$json" > "$st.check.json"
+  printf '%s' "$json" | jq -r '.summary'
+  printf '%s' "$json" | jq -r '.push_error // empty' | tail -n 15
+}
+
+# epic_fix TÊN: tạo một task sửa ngay trong epic theo nguyên nhân epic_check tìm ra (không trùng, không qua planner)
+epic_fix() {
+  local name="$1" head="epic/$1" st tasks existing open chk cause cmd spec out key num wt fname
+  st=$(epic_state "$name")
+  tasks=$(api GET "tasks?project=$(uri "$PROJECT")" | jq -c --arg e "$head" '[.[] | select(.epic == $e)]') || return 1
+  existing=$(printf '%s' "$tasks" | jq -r --arg m "$FIX_MARK" --arg s "$SYNC_MARK" \
+    '[.[] | select(.status != "Done" and .status != "Cancelled") | select((.spec // "") | contains($m) or contains($s)) | .key] | first // ""')
+  [ -z "$existing" ] || { echo "Đã có $existing đang sửa PR của $head."; return 0; }
+  open=$(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "Cancelled") | .key] | join(", ")')
+  [ -z "$open" ] || { echo "$head còn task đang làm ($open). Đợi xong (PR tự cập nhật) rồi kiểm tra lại." >&2; return 1; }
+  epic_check "$name" >/dev/null || return 1
+  chk=$(cat "$st.check.json")
+  cause=$(printf '%s' "$chk" | jq -r '.cause // empty')
+  [ -n "$cause" ] || { echo "Không thấy lỗi: $(printf '%s' "$chk" | jq -r .summary)"; return 0; }
+  wt=$(epic_wt "$name"); cmd=$(epic_check_cmd "$wt")
+  num=$(printf '%s' "$chk" | jq -r '.pr.number // empty')
+  case "$cause" in
+    conflict)
+      fname="Sửa PR $head: ghép $BASE_BRANCH mới, giải conflict"
+      spec="$FIX_MARK conflict với $BASE_BRANCH
+$SYNC_MARK origin/$BASE_BRANCH
+PR${num:+ #$num} của $head conflict với $BASE_BRANCH$(printf '%s' "$chk" | jq -r 'if (.conflicts | length) > 0 then " ở: " + (.conflicts | join(", ")) else "" end').
+Worktree đã ở giữa lượt merge origin/$BASE_BRANCH: giải các file conflict (git status), giữ đúng ý cả hai bên, rồi git add và git commit --no-edit để hoàn tất merge. Không rebase, không squash, không sửa gì ngoài phần conflict và chỗ code hỏng vì merge." ;;
+    push)
+      fname="Sửa PR $head: test, build lỗi khi push"
+      spec="$FIX_MARK hook trước khi push báo lỗi
+Push $head lên GitHub bị hook pre-push chặn. Log cuối:
+$(printf '%s' "$chk" | jq -r '.push_error' | tail -n 40)
+
+Sửa nguyên nhân trong code của epic cho tới khi lệnh kiểm tra dưới đây pass. Không tắt test, không sửa test cho pass mà không sửa nguyên nhân." ;;
+    checks)
+      fname="Sửa PR $head: check CI lỗi"
+      spec="$FIX_MARK check CI lỗi
+PR${num:+ #$num} của $head có check CI lỗi:
+$(printf '%s' "$chk" | jq -r '.failing_checks[] | "- \(.name) \(.url)"')
+
+Tái hiện trên máy bằng lệnh kiểm tra dưới đây và sửa nguyên nhân. Không tắt check, không sửa test cho pass mà không sửa nguyên nhân." ;;
+  esac
+  [ -n "$cmd" ] && spec="$spec
+Bắt buộc kiểm tra: $cmd"
+  out=$("$HQ/bin/ahq" add --project "$PROJECT" --epic "$head" --model sonnet --effort medium --autonomy Auto \
+    --name "$fname" --spec "$spec") || { echo "Không tạo được task sửa: $out" >&2; return 1; }
+  key=$(printf '%s' "$out" | awk '{print $1}')
+  log "[$PROJECT] $head: tạo $key sửa PR ($cause)"
+  echo "Đã tạo $key trong $head để sửa ($cause). Xong thì PR tự cập nhật."
+}
+
 require_project() { # require_project [TÊN]
   local p="${1:-$(current_project)}"
   [ -n "$p" ] || [ -z "$AHQ_GROUP" ] \
@@ -100,7 +207,7 @@ refresh_prs() {
   mkdir "$lock" 2>/dev/null || return 0
   old=$(cat "$cache" 2>/dev/null)
   git -C "$REPO_DIR" fetch -q origin "$BASE_BRANCH" 2>/dev/null
-  prs=$(cd "$REPO_DIR" 2>/dev/null && gh pr list --state all --limit 100 --json number,state,url,headRefName 2>/dev/null) \
+  prs=$(cd "$REPO_DIR" 2>/dev/null && gh pr list --state all --limit 100 --json number,state,url,headRefName,mergeable,mergeStateStatus 2>/dev/null) \
     && printf '%s' "$prs" | jq -e 'type == "array"' >/dev/null 2>&1 \
     && printf '%s' "$prs" > "$cache.tmp" && mv "$cache.tmp" "$cache" || prs=""
   rmdir "$lock" 2>/dev/null
@@ -167,7 +274,7 @@ cleanup_epic() {
 }
 
 cleanup_epic_run() {
-  local name="$1" tasks="$2" dry="$3" head="epic/$1" wt tip ref open prs openpr merged files remote dels urls list plan left t b wl tip_checked=""
+  local name="$1" tasks="$2" dry="$3" head="epic/$1" wt tip ref open prs openpr merged files remote dels urls list plan left t b wl
   wt=$(epic_wt "$name")
   open=$(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "Cancelled") | .key] | join(", ")')
   [ -z "$open" ] || { echo "$head: bỏ qua, còn task chưa xong ($open)"; return 0; }
@@ -185,11 +292,7 @@ cleanup_epic_run() {
   fi
 
   merged=false
-  # Đã đánh dấu vào nhánh chính qua PR khác (ahq epic-merged): không cần so commit hay nội dung
-  if [ -n "$tip" ] && [ -s "$HQ/state/epic-$PROJECT-$name.merged-via" ]; then
-    merged=true; tip_checked=1
-  fi
-  if [ -n "$tip" ] && [ -z "$tip_checked" ]; then
+  if [ -n "$tip" ]; then
     prs=$(cd "$REPO_DIR" && gh pr list --head "$head" --state all --json state,headRefOid,url 2>/dev/null) || prs=""
     openpr=$(printf '%s' "${prs:-[]}" | jq -r '[.[] | select(.state == "OPEN") | .url] | join(" ")')
     [ -z "$openpr" ] || { echo "$head: bỏ qua, PR đang mở chưa merge ($openpr)"; return 0; }
@@ -250,14 +353,14 @@ cleanup_epic_run() {
   for b in "$head" $(printf '%s' "$tasks" | jq -r '.[] | .branch | select(. != null and . != "")'); do
     git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$b" && git -C "$REPO_DIR" branch -D -q "$b" 2>/dev/null
   done
+  # Xóa nhánh không đẩy code nên bỏ qua hook pre-push (husky chạy test, build ở repo chính có thể cũ và chặn oan)
   # shellcheck disable=SC2086
-  [ -n "$dels" ] && { git -C "$REPO_DIR" push -q origin --delete $dels 2>&1 || echo "Cảnh báo: không xóa được một số nhánh trên origin"; }
+  [ -n "$dels" ] && { git -C "$REPO_DIR" push -q --no-verify origin --delete $dels 2>&1 || echo "Cảnh báo: không xóa được một số nhánh trên origin"; }
   repo_unlock
   for t in $(printf '%s' "$tasks" | jq -r '.[] | .key'); do
-    rm -f "$HQ/logs/$t.jsonl" "$HQ/state/$t.id" "$HQ/state/$t.summary" "$HQ/state/$t.conflicts" "$HQ/state/$t.runner"
+    rm -f "$HQ/logs/$t.jsonl" "$HQ/state/$t.id" "$HQ/state/$t.summary" "$HQ/state/$t.conflicts" "$HQ/state/$t.hookfail" "$HQ/state/$t.runner"
   done
-  # Giữ file merged-via để app vẫn hiện epic vào nhánh chính qua PR nào
-  rm -f "$HQ/state/epic-$PROJECT-$name.done"
+  rm -f "$HQ/state/epic-$PROJECT-$name.done" "$HQ/state/epic-$PROJECT-$name.check.json" "$HQ/state/epic-$PROJECT-$name.pr-error"
 
   # Ghi lại vào file kế hoạch (của nhóm nếu dự án thuộc nhóm) để planner vẫn nắm được epic này
   plan="$HQ/plans/$(planner_of "$PROJECT").md"
@@ -463,22 +566,21 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
         ( nohup /bin/bash "$HQ/bin/ahq" _refresh-prs "$p" >/dev/null 2>&1 & ) >/dev/null 2>&1
       fi
       prs=$(cat "$prc" 2>/dev/null); [ -n "$prs" ] || prs='[]'
-      # Trang web của repo trên GitHub (để dựng link PR của epic vào nhánh chính qua PR khác)
-      web=$(git -C "$REPO_DIR" remote get-url origin 2>/dev/null \
-        | sed -E 's#^git@github\.com:#https://github.com/#; s#^ssh://git@github\.com/#https://github.com/#; s#\.git$##')
       printf '%s' "$tasks" | jq -c --arg p "$p" --argjson prs "$prs" '
         [.[] | select(.epic != "")] | group_by(.epic)[] | .[0].epic as $ep
         | ([$prs[] | select(.headRefName == $ep)]
            | (map(select(.state == "OPEN")) | last) // (map(select(.state == "MERGED")) | sort_by(.number) | last)
              // (sort_by(.number) | last)
-           | if . then {number, url, state} else null end) as $epr | {
+           | if . then {number, url, state, mergeable, mergeStateStatus} else null end) as $epr | {
           project: $p, epic: $ep,
           tasks: [.[] | {key, name, status, model, effort}],
           total: length,
           done: ([.[] | select(.status == "Done")] | length),
           open: ([.[] | select(.status != "Done" and .status != "Cancelled")] | length),
           epic_pr: $epr,
-          pr: ($epr.url // "")
+          pr: ($epr.url // ""),
+          fix_task: ([.[] | select(.status != "Done" and .status != "Cancelled")
+                      | select((.spec // "") | contains("Sửa PR epic:") or contains("Đồng bộ nhánh chính:")) | .key] | first // null)
         }' | while IFS= read -r e; do
         name=$(printf '%s' "$e" | jq -r '.epic | sub("^epic/"; "")')
         wt=$(epic_wt "$name")
@@ -507,16 +609,14 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
           fi
         fi
         trying=false; [ "$(try_get epic)" = "$name" ] && trying=true
-        via=$(head -n1 "$HQ/state/epic-$p-$name.merged-via" 2>/dev/null)
-        via_url=""; vn=$(printf '%s' "$via" | grep -oE '[0-9]+' | head -n1)
-        [ -n "$vn" ] && case "$web" in https://github.com/*) via_url="$web/pull/$vn" ;; esac
-        printf '%s' "$e" | jq -c --arg via "$via" --arg via_url "$via_url" --arg wt "$wt" --argjson ex "$([ -d "$wt" ] && echo true || echo false)" --argjson trying "$trying" \
+        chk=$(cat "$HQ/state/epic-$p-$name.check.json" 2>/dev/null); printf '%s' "$chk" | jq -e . >/dev/null 2>&1 || chk=null
+        perr=$(tail -n 15 "$HQ/state/epic-$p-$name.pr-error" 2>/dev/null)
+        printf '%s' "$e" | jq -c --argjson chk "$chk" --arg perr "$perr" --arg wt "$wt" --argjson ex "$([ -d "$wt" ] && echo true || echo false)" --argjson trying "$trying" \
           --argjson unpushed "${unpushed:-0}" \
           --argjson lb "$local_branch" --argjson ahead "${ahead:-0}" --arg base "$BASE_BRANCH" --arg cmp "$cmp" --arg ref "$ref" \
           '. + {worktree: (if $ex then $wt else "" end), local: $lb, files: $ahead, base: $base, compare: $cmp, trying: $trying, unpushed: $unpushed,
                 cleaned: ($ref == "" and ($ex | not) and .open == 0),
-                merged_via: (if $via == "" then null else $via end),
-                merged_via_url: (if $via_url == "" then null else $via_url end)}'
+                check: $chk, pr_error: (if $perr == "" then null else $perr end)}'
       done
     done | jq -s . ;;
 
@@ -548,33 +648,50 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
     trap repo_unlock EXIT
     url=$(cd "$REPO_DIR" && gh pr list --head "$head" --state open --json url -q '.[0].url // ""') \
       || die "Không gọi được gh (kiểm tra: gh auth status)"
-    if [ -z "$url" ] && [ -n "$name" ]; then
-      wt=$(epic_wt "$name")
+    if [ -n "$name" ]; then
+      # Epic luôn được ghép nhánh chính mới nhất trước khi push (kể cả khi PR đang mở). Conflict thì vẫn
+      # push và tạo PR như thường: tab Epic báo conflict, nút Sửa (ahq epic-fix) tạo task giải trong epic.
+      wt=$(epic_wt "$name"); conflict=""
       ensure_epic "$name" || exit 1
       git -C "$REPO_DIR" fetch -q origin "$BASE_BRANCH" || die "git fetch thất bại"
       if ! git -C "$REPO_DIR" merge-base --is-ancestor "origin/$BASE_BRANCH" "$head"; then
         [ -z "$(git -C "$wt" status --porcelain --untracked-files=no)" ] || die "Worktree epic $wt có thay đổi chưa commit"
         if ! git -C "$wt" merge -q --no-edit -m "Merge $BASE_BRANCH mới nhất vào $head" "origin/$BASE_BRANCH" >/dev/null 2>&1; then
           git -C "$wt" merge --abort 2>/dev/null
-          die "Ghép $BASE_BRANCH vào $head bị conflict. Sửa tay trong $wt rồi chạy lại: ahq pr $name"
+          conflict=1
         fi
       fi
       # So nội dung, không so commit: PR trước merge kiểu squash thì epic vẫn còn commit (và commit ghép
       # vừa tạo) dù mọi thay đổi đã nằm trong nhánh chính
-      if git -C "$REPO_DIR" diff --quiet "origin/$BASE_BRANCH" "$head"; then
+      if [ -z "$url" ] && git -C "$REPO_DIR" diff --quiet "origin/$BASE_BRANCH" "$head"; then
         echo "$head không còn thay đổi nào chưa vào $BASE_BRANCH: không cần PR mới"; exit 0
       fi
     fi
     # Epic: push từ worktree epic, để hook git của repo (vd husky chạy test, build) kiểm tra đúng code epic,
     # không phụ thuộc thư mục repo chính đang ở nhánh hay commit nào
-    pushdir="$REPO_DIR"
+    # Task không có epic: push từ worktree của task, đã dọn thì từ một worktree tạm ở đầu nhánh task
+    pushdir="$REPO_DIR"; tmpwt=""
     if [ -n "$name" ]; then
       wt=$(epic_wt "$name")
       [ -d "$wt" ] || ensure_epic "$name" || exit 1
-      prep_node_modules "$wt" || die "Không chuẩn bị được node_modules cho hook git trong $wt"
       pushdir="$wt"
+    else
+      pushdir="$HQ/worktrees/$(printf '%s' "$task" | prop key)"
+      if [ ! -d "$pushdir" ] || [ "$(git -C "$pushdir" rev-parse HEAD 2>/dev/null)" != "$(git -C "$REPO_DIR" rev-parse "$head")" ]; then
+        tmpwt="$HQ/worktrees/push-$$"; pushdir="$tmpwt"
+        git -C "$REPO_DIR" worktree add -q --detach "$tmpwt" "$head" || die "Không tạo được worktree tạm để push $head"
+        trap 'git -C "$REPO_DIR" worktree remove --force "$tmpwt" 2>/dev/null; repo_unlock' EXIT
+      fi
     fi
-    git -C "$pushdir" push -q -u origin "refs/heads/$head:refs/heads/$head" || die "git push $head thất bại"
+    prep_node_modules "$pushdir" || die "Không chuẩn bị được node_modules cho hook git trong $pushdir"
+    if ! pout=$(git -C "$pushdir" push -q -u origin "refs/heads/$head:refs/heads/$head" 2>&1); then
+      printf '%s\n' "$pout"
+      # Lưu lý do để tab Epic hiện "lỗi tạo PR" và nút Sửa tạo task theo đúng log này
+      [ -n "$name" ] && printf '%s\n' "$pout" | tail -n 60 > "$(epic_state "$name").pr-error"
+      die "git push $head thất bại (hook trước khi push có thể đã báo lỗi test, build)"
+    fi
+    [ -n "$pout" ] && printf '%s\n' "$pout" | grep -v '^remote:' | grep -v '^hint:' | grep -v '^ ' >&2
+    [ -n "$name" ] && rm -f "$(epic_state "$name").pr-error"
     # Task của PR này: đã Done, chưa gắn PR nào (hoặc gắn chính PR đang mở)
     mine='[.[] | select(.status == "Done") | select((.pr // "") == "" or .pr == $u)]'
     body="Tạo tự động bởi agent-hq. Không tự merge: bạn merge khi muốn.
@@ -594,7 +711,12 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
     fi
     for i in $(printf '%s' "$tasks" | jq -r --arg u "$url" "$mine | .[] | select(.pr != \$u) | .id"); do
       update_task "$i" "$(kv pr "$url")" || true
-    done ;;
+    done
+    if [ -n "$name" ]; then
+      [ -n "$conflict" ] && echo "Lưu ý: $head conflict với $BASE_BRANCH. Tab Epic > Sửa (hoặc ahq epic-fix $name) tạo task giải conflict trong epic."
+      # GitHub tính khả năng merge sau vài giây: kiểm tra lại ở nền để tab Epic có trạng thái mới
+      ( nohup /bin/bash -c 'sleep 20; "$1" epic-check "$2" --project "$3"' _ "$HQ/bin/ahq" "$name" "$PROJECT" >/dev/null 2>&1 & ) >/dev/null 2>&1
+    fi ;;
 
   cleanup)
     target=""; projs=""; dry=""
@@ -635,27 +757,13 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
       done
     done ;;
 
-  epic-merged)
-    # Code của epic đã vào nhánh chính qua một PR khác (vd task squash epic rồi sửa conflict ở nhánh riêng)
-    [ -n "$1" ] || die "Dùng: ahq epic-merged EPIC --via \"PR #5\" [--project P] [--undo]"
-    name="${1#epic/}"; shift; via=""; undo=""
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --project) AHQ_PROJECT="$2"; shift 2 ;;
-        --via) via="$2"; shift 2 ;;
-        --undo) undo=1; shift ;;
-        *) die "Tham số không rõ: $1" ;;
-      esac
-    done
+  epic-check|epic-fix)
+    # Kiểm tra vì sao PR của epic chưa merge được / tạo task sửa trong epic (nút Kiểm tra, Sửa ở tab Epic)
+    [ -n "$1" ] || die "Dùng: ahq $cmd EPIC [--project P]"
+    name="${1#epic/}"; shift
+    [ "$1" = "--project" ] && { AHQ_PROJECT="$2"; shift 2; }
     require_project ""
-    f="$HQ/state/epic-$PROJECT-$name.merged-via"
-    if [ -n "$undo" ]; then rm -f "$f"; echo "epic/$name ($PROJECT): bỏ đánh dấu đã vào $BASE_BRANCH"; exit 0; fi
-    [ -n "$via" ] || die "Cần --via: PR đã đưa code của epic vào $BASE_BRANCH (vd \"PR #5\")"
-    open=$(api GET "tasks?project=$(uri "$PROJECT")" | jq -r --arg e "epic/$name" \
-      '[.[] | select(.epic == $e and .status != "Done" and .status != "Cancelled") | .key] | join(", ")') || exit 1
-    [ -z "$open" ] || die "epic/$name còn task chưa xong ($open)"
-    mkdir -p "$HQ/state" && printf '%s\n' "$via" > "$f"
-    echo "epic/$name ($PROJECT): đánh dấu đã vào $BASE_BRANCH qua $via. Dọn: ahq cleanup $name --project $PROJECT" ;;
+    if [ "$cmd" = epic-check ]; then epic_check "$name"; else epic_fix "$name"; fi ;;
 
   try)
     back=""; name=""; proj=""

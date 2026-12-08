@@ -312,7 +312,7 @@ cleanup_task() {
     log "$key dọn chưa xong, lượt sau thử lại: $(printf '%s' "$err" | tr '\n' ' ' | cut -c1-300)"
     return 1
   fi
-  rm -f "$HQ/state/$key.id" "$HQ/state/$key.summary" "$HQ/state/$key.conflicts" "$HQ/state/$key.runner"
+  rm -f "$HQ/state/$key.id" "$HQ/state/$key.summary" "$HQ/state/$key.conflicts" "$HQ/state/$key.hookfail" "$HQ/state/$key.runner"
   log "$key dọn worktree ($st)"
 }
 
@@ -370,13 +370,39 @@ epic_check_done() {
     touch "$flag"
     log "[$proj] $epic dev xong"
     if [ "${AUTO_PR:-1}" = 1 ]; then
-      notify "✅ [$proj] $epic dev xong, đang tạo PR vào $BASE_BRANCH (không tự merge; tạo lỗi sẽ có tin báo riêng). Kiểm tra ở tab Epic trong app hoặc $(epic_wt "$name"), merge khi bạn muốn."
+      notify "✅ [$proj] $epic dev xong, đang tạo PR vào $BASE_BRANCH (không tự merge). Tab Epic: Mở PR để merge; PR chưa merge được thì Kiểm tra, Sửa."
     else
       notify "✅ [$proj] $epic dev xong. Kiểm tra ở $(epic_wt "$name") (hoặc tab Epic trong app), rồi tạo PR: ahq pr $name --project $proj"
     fi
   else
     rm -f "$flag"
   fi
+}
+
+# hook_fail_task ID KEY EPIC_NAME TASK_WT OUTPUT: hook git của repo (vd husky pre-commit chạy eslint) chặn commit ghép
+# task vào epic. Trả task về worker kèm đúng các dòng lỗi; lặp quá 2 lần thì hỏi người dùng.
+hook_fail_task() {
+  local id="$1" key="$2" ename="$3" twt="$4" out="$5" n errs
+  # Chỉ giữ dòng lỗi (eslint " error ", tsc "error TS", vitest FAIL) kèm dòng tên file đứng trước; không có thì lấy đuôi log
+  # Đường dẫn trong worktree epic đổi thành đường dẫn tương đối (worker sửa trong worktree của nó)
+  errs=$(printf '%s\n' "$out" | sed -e 's/\x1b\[[0-9;]*m//g' -E -e 's#^.*/worktrees/epic/[^/]+/[^/]+/##' | awk '
+    /^\/|^[A-Za-z0-9_.@-]+\/[^ ]+\.[A-Za-z]+$/ { file=$0; next }
+    /✖|husky - / { print; next }
+    / error |error TS[0-9]+|FAIL / { if (file != "" && file != shown) { print file; shown=file } print }' | head -n 40)
+  [ -n "$errs" ] || errs=$(printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g' | tail -n 30)
+  n=$(( $(cat "$HQ/state/$key.hookfail" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$HQ/state/$key.hookfail"
+  if [ "$n" -gt 2 ]; then
+    update_task "$id" "$(kv question "Ghép $key vào epic/$ename bị hook git của repo chặn $n lần (lint, test...). Lỗi:
+$errs
+Sửa tay trong $twt rồi chạy: ahq merge $key")" "$(kv status "Needs approval")" "$(kvb escalated false)"
+    echo "$key: hook chặn ghép vào epic lần $n -> Needs approval"
+  else
+    update_task "$id" "$(kv answer "Ghép vào epic/$ename bị hook git của repo (pre-commit) chặn vì lỗi dưới đây. Sửa trong worktree của bạn, chạy lại lệnh lint/test liên quan tới khi sạch lỗi (node_modules đã có sẵn, không cài gì), commit, rồi chạy: ahq finish $key \"tóm tắt\"
+$errs")" "$(kv status Resume)"
+    echo "$key: hook chặn ghép vào epic -> Resume (trả worker sửa lỗi lint/test)"
+  fi
+  log "$key hook chặn ghép vào epic/$ename (lần $n)"
 }
 
 # merge_into_epic ID: squash-merge nhánh task vào epic/<x> trên máy và tự đổi trạng thái task.
@@ -420,16 +446,38 @@ merge_into_epic() {
       "$(kv status "Needs approval")" "$(kvb escalated false)"
     echo "$key: worktree epic chưa sạch -> Needs approval"; return 2
   fi
+  # Nhánh task có commit merge (task ghép nhánh chính, giải conflict): ghép vào epic bằng merge thật để epic
+  # giữ nhánh chính làm tổ tiên, không thì PR epic vẫn conflict trên GitHub
+  if [ -n "$(git -C "$REPO_DIR" rev-list --merges "epic/$ename..$branch" 2>/dev/null)" ]; then
+    if git -C "$wt" merge -q --no-ff -m "$key: $name" ${summary:+-m "$summary"} "$branch" >/dev/null 2>&1; then
+      sha=$(git -C "$wt" rev-parse --short HEAD)
+      repo_unlock
+      rm -f "$HQ/state/$key.summary" "$HQ/state/$key.conflicts" "$HQ/state/$key.hookfail"
+      set_status "$id" Done
+      log "$key ghép vào epic/$ename bằng merge ($sha)"
+      echo "$key đã ghép vào epic/$ename bằng merge ($sha) -> Done"
+      epic_check_done "$proj" "$epic"
+      return 0
+    fi
+    git -C "$wt" merge --abort 2>/dev/null; git -C "$wt" reset -q --hard HEAD
+    repo_unlock
+    update_task "$id" "$(kv answer "Epic có task khác ghép vào trong lúc bạn giải conflict. Ghép epic mới nhất vào nhánh này: git merge epic/$ename (giải conflict nếu có, git add, git commit --no-edit), KHÔNG rebase, rồi chạy: ahq finish $key \"tóm tắt\"")" \
+      "$(kv status Resume)"
+    echo "$key conflict khi ghép bằng merge -> Resume (git merge epic/$ename)"
+    return 2
+  fi
   if git -C "$wt" merge --squash -q "$branch" >/dev/null 2>&1; then
     if ! git -C "$wt" diff --cached --quiet; then
       if ! err=$(git -C "$wt" commit -q -m "$key: $name" ${summary:+-m "$summary"} 2>&1); then
         git -C "$wt" reset -q --hard HEAD
-        repo_unlock; echo "$key: commit vào epic thất bại: $err" >&2; return 1
+        repo_unlock
+        hook_fail_task "$id" "$key" "$ename" "$twt" "$err"
+        return 2
       fi
     fi
     sha=$(git -C "$wt" rev-parse --short HEAD)
     repo_unlock
-    rm -f "$HQ/state/$key.summary" "$HQ/state/$key.conflicts"
+    rm -f "$HQ/state/$key.summary" "$HQ/state/$key.conflicts" "$HQ/state/$key.hookfail"
     set_status "$id" Done
     log "$key ghép vào epic/$ename ($sha)"
     echo "$key đã ghép vào epic/$ename ($sha) -> Done"

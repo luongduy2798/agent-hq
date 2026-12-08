@@ -11,7 +11,9 @@
       "Bash(git rebase *)",
       "Bash(git rebase epic/*)",
       "Bash(git rebase --continue*)",
-      "Bash(git rebase --abort*)"
+      "Bash(git rebase --abort*)",
+      "Bash(git merge epic/*)",
+      "Bash(git merge --continue*)"
     ],
     "deny": [
       "Bash(__HQ__/bin/ahq add*)",
@@ -53,7 +55,20 @@
       "Bash(git push*)",
       "Bash(git reset --hard*)",
       "Bash(git switch epic/*)",
-      "Bash(git worktree *)"
+      "Bash(git worktree *)",
+      "Bash(npm install*)",
+      "Bash(npm i)",
+      "Bash(npm i *)",
+      "Bash(npm ci*)",
+      "Bash(npm add*)",
+      "Bash(yarn add*)",
+      "Bash(yarn install*)",
+      "Bash(pnpm add*)",
+      "Bash(pnpm install*)",
+      "Bash(pnpm i)",
+      "Bash(pnpm i *)",
+      "Bash(git commit --no-verify*)",
+      "Bash(git commit -n *)"
     ]
   },
   "crossSessionInbound": "accept"

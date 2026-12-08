@@ -477,6 +477,14 @@ export async function epicDiff(projectName: string, epic: string): Promise<EpicD
   };
 }
 
+/** Why the epic PR cannot be merged yet (ahq epic-check), or create a fix task inside the epic (ahq epic-fix). */
+export function epicCheckFix(projectName: string, epic: string, fix: boolean) {
+  projectFor(projectName);
+  return run("/bin/bash", [join(hqDir(), "bin/ahq"), fix ? "epic-fix" : "epic-check", epicName(epic), "--project", projectName], {
+    timeout: 120000,
+  });
+}
+
 export function epicCleanup(projectName: string, epic: string, dryRun: boolean) {
   projectFor(projectName);
   const args = [join(hqDir(), "bin/ahq"), "cleanup", epicName(epic), "--project", projectName];

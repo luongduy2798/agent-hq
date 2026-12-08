@@ -33,4 +33,5 @@ Người dùng muốn chạy thử ở thư mục repo quen thuộc (có sẵn .
 
 Sau khi PR đã merge, hệ thống tự dọn epic (`ahq cleanup`): ngay khi `ahq epics` thấy PR vừa chuyển sang đã merge, chậm nhất trong vòng 30 phút: xóa worktree, nhánh epic và nhánh task, rồi ghi dòng tổng kết vào mục "Epic đã xong" của file kế hoạch. Người dùng muốn dọn ngay thì chạy `ahq cleanup <tên>`. Task trên board và commit trong nhánh chính vẫn còn, nên vẫn tra cứu được.
 
-Code của epic vào nhánh chính qua PR khác (vd một task squash epic lên main mới, sửa conflict ở nhánh riêng; PR epic cũ bị đóng): chạy `ahq epic-merged <tên> --via "PR #<số>" --project <dự án>` để app hiện "vào main qua PR #…" thay vì "dev xong", và `ahq cleanup` dọn được epic. Đừng tạo PR epic nữa.
+Luồng PR của epic chỉ có một: epic dev xong thì hệ thống tự tạo PR của chính epic (`ahq pr`). PR chưa merge được (conflict, check CI lỗi, hook chặn push) thì người dùng bấm **Kiểm tra** rồi **Sửa** ở tab Epic: hệ thống tạo một task sửa ngay trong epic, xong thì PR tự cập nhật. Người dùng nhờ qua chat thì chạy `ahq epic-check <epic> --project <dự án>` (xem nguyên nhân) và `ahq epic-fix <epic> --project <dự án>` (tạo task sửa). Planner KHÔNG tự tạo task để làm PR, giải conflict hay squash epic sang nhánh khác, và không bao giờ tạo task ngoài epic cho việc của epic.
+

@@ -81,6 +81,7 @@ Task Done nghĩa là dev xong và đã được tự ghép vào nhánh epic trê
 - **Epic đã có PR đang mở:** vẫn thêm vào epic đó. Xong thì báo người dùng chạy `ahq pr <tên>` (hoặc nút trong app) để đẩy cập nhật lên PR.
 - **PR của epic đã merge vào nhánh chính:** không thêm vào epic cũ. Tạo epic mới bằng `ahq epic <tên-mới>` (tách từ nhánh chính mới nhất).
 - Task mới sửa cùng file với task đang chạy thì cho `--blocked-by` task đó, để tránh conflict khi ghép.
+- **PR của epic:** Luồng PR của epic chỉ có một: epic dev xong thì hệ thống tự tạo PR của chính epic (`ahq pr`). PR chưa merge được (conflict, check CI lỗi, hook chặn push) thì người dùng bấm **Kiểm tra** rồi **Sửa** ở tab Epic: hệ thống tạo một task sửa ngay trong epic, xong thì PR tự cập nhật. Người dùng nhờ qua chat thì chạy `ahq epic-check <epic> --project <dự án>` (xem nguyên nhân) và `ahq epic-fix <epic> --project <dự án>` (tạo task sửa). Planner KHÔNG tự tạo task để làm PR, giải conflict hay squash epic sang nhánh khác, và không bao giờ tạo task ngoài epic cho việc của epic.
 
 ## 6. Ghi vào plan
 Cập nhật file `ahq plan`: mục tiêu, epic, danh sách task (mã thật, phụ thuộc), các quyết định mới kèm ngày. Báo người dùng ngắn gọn: đã tạo bao nhiêu task, task nào chạy trước, chỗ nào cần họ để ý.

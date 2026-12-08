@@ -220,14 +220,23 @@ export interface EpicInfo {
   done: number;
   open: number;
   /** PR of the epic branch into the main branch (latest one), not the old per-task PRs. */
-  epic_pr: { number: number; url: string; state: "OPEN" | "MERGED" | "CLOSED" } | null;
+  epic_pr: {
+    number: number;
+    url: string;
+    state: "OPEN" | "MERGED" | "CLOSED";
+    /** From the PR cache (gh pr list), refreshed every minute: MERGEABLE | CONFLICTING | UNKNOWN */
+    mergeable?: string | null;
+    mergeStateStatus?: string | null;
+  } | null;
   pr: string;
   worktree: string;
   local: boolean;
-  /** Code reached the main branch through another PR (ahq epic-merged), e.g. "PR #5". */
-  merged_via?: string | null;
-  /** GitHub link of that PR, built from the origin remote. */
-  merged_via_url?: string | null;
+  /** Last ahq epic-check result. */
+  check?: EpicCheck | null;
+  /** Last lines of the failed push (hook blocked it), cleared when a push succeeds. */
+  pr_error?: string | null;
+  /** Open fix task created by ahq epic-fix (or an older sync task). */
+  fix_task?: string | null;
   /** Files that differ from the main branch (only what is not merged yet). */
   files: number;
   base: string;
@@ -245,7 +254,29 @@ export interface EpicDiff {
   log: string;
   truncated: boolean;
 }
-export type EpicAction = "pr" | "open" | "terminal" | "cleanup" | "cleanupPreview" | "prepare" | "try" | "tryBack";
+export type EpicAction =
+  | "pr"
+  | "check"
+  | "fix"
+  | "open"
+  | "terminal"
+  | "cleanup"
+  | "cleanupPreview"
+  | "prepare"
+  | "try"
+  | "tryBack";
+
+/** Result of ahq epic-check: why the epic PR cannot be merged yet (state/epic-<project>-<name>.check.json). */
+export interface EpicCheck {
+  at: number;
+  pr: { number: number; url: string; mergeable: string; mergeStateStatus: string } | null;
+  conflicts: string[];
+  failing_checks: { name: string; url: string }[];
+  checks_pending: boolean;
+  push_error: string | null;
+  cause: "conflict" | "checks" | "push" | null;
+  summary: string;
+}
 
 export type Action = "start" | "stop" | "dispatch" | "install";
 export interface ActionResult {

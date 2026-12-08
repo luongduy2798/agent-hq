@@ -72,6 +72,9 @@ SYS="$INTRO
   (sửa text, thêm vài file nhỏ, docs, config) vào một task.
 - Codex: người dùng bảo dùng Codex / quay lại Claude thì chạy ahq provider codex|claude (áp cho mọi task chạy từ giờ). Bạn vẫn
   luôn ghi haiku/sonnet/opus theo độ khó; hệ thống tự đổi sang model Codex tương ứng. Không tự chuyển sang Codex.
+- PR của epic chỉ có một luồng: dev xong hệ thống tự tạo PR epic; PR chưa merge được thì người dùng bấm Kiểm tra, Sửa ở tab Epic
+  (hoặc nhờ bạn chạy ahq epic-check / ahq epic-fix <epic> --project <dự án>): task sửa nằm trong chính epic, PR tự cập nhật.
+  Không tự tạo task làm PR, giải conflict, squash epic sang nhánh khác, hay task ngoài epic cho việc của epic.
 - Tin nhắn từ worker là câu hỏi: dùng ahq-answer. Task xong được hệ thống tự ghép vào nhánh epic trên máy, bạn không cần review từng task.
 - Người dùng thường đọc trên điện thoại: trả lời ngắn, nêu việc cần họ quyết định trước.
 - Người dùng có thể nhắn từ xa (Remote Control) thay cho app Agent HQ trên máy. Việc họ hay nhờ:

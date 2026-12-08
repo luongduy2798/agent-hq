@@ -483,19 +483,157 @@ function DiffView({ text }: { text: string }) {
 
 const PR_STATE: Record<string, string> = { OPEN: "đang mở", MERGED: "đã merge", CLOSED: "đã đóng" };
 
-/** Nhãn trạng thái epic: còn task, chờ merge PR, dev xong (chưa có PR), hay đã merge vào nhánh chính. */
-function epicStatus(e: EpicInfo): { label: string; cls: string } {
-  if (e.open > 0) return { label: "đang làm", cls: "run" };
-  if (e.merged_via) return { label: `vào ${e.base} qua ${e.merged_via}`, cls: "merged" };
-  if (e.files > 0) {
-    if (e.epic_pr?.state === "OPEN") return { label: `chờ merge PR #${e.epic_pr.number}`, cls: "warn" };
-    if (e.epic_pr?.state === "CLOSED") return { label: `PR #${e.epic_pr.number} đã đóng`, cls: "closed" };
-    return { label: "dev xong", cls: "ok" };
-  }
-  return { label: "đã merge", cls: "merged" };
+/**
+ * Bước hiện tại của epic trong luồng duy nhất: đang làm → (dev xong) PR → kiểm tra → sửa → merge.
+ * conflict, checks, push là các lý do PR chưa merge được; nút Sửa tạo task sửa ngay trong epic.
+ */
+type EpicPhase = "working" | "fixing" | "merged" | "push" | "conflict" | "checks" | "pending" | "ready" | "nopr";
+function epicPhase(e: EpicInfo): EpicPhase {
+  if (e.open > 0) return e.fix_task ? "fixing" : "working";
+  if (e.files === 0) return "merged";
+  if (e.pr_error) return "push";
+  if (e.epic_pr?.state !== "OPEN") return "nopr";
+  // Kết quả Kiểm tra chỉ dùng khi là của đúng PR đang mở
+  const chk = e.check?.pr?.number === e.epic_pr.number ? e.check : null;
+  if (chk?.cause === "conflict" || e.epic_pr.mergeable === "CONFLICTING") return "conflict";
+  if (chk?.cause === "checks") return "checks";
+  if (chk?.checks_pending) return "pending";
+  return "ready";
 }
-/** Epic đã xong việc: merge thẳng, hoặc đã đánh dấu vào nhánh chính qua PR khác (ahq epic-merged). */
-const epicMerged = (e: EpicInfo) => e.open === 0 && (e.files === 0 || !!e.merged_via);
+function epicStatus(e: EpicInfo): { label: string; cls: string } {
+  switch (epicPhase(e)) {
+    case "working":
+      return { label: "đang làm", cls: "run" };
+    case "fixing":
+      return { label: `đang sửa ${e.fix_task}`, cls: "run" };
+    case "merged":
+      return { label: "đã merge", cls: "merged" };
+    case "push":
+      return { label: "lỗi tạo PR", cls: "bad" };
+    case "conflict":
+      return { label: `PR #${e.epic_pr?.number} conflict`, cls: "bad" };
+    case "checks":
+      return { label: `PR #${e.epic_pr?.number} check lỗi`, cls: "bad" };
+    case "pending":
+      return { label: "đang chạy check", cls: "warn" };
+    case "ready":
+      return { label: `chờ merge PR #${e.epic_pr?.number}`, cls: "ok" };
+    default:
+      return { label: "chưa có PR", cls: "warn" };
+  }
+}
+const epicMerged = (e: EpicInfo) => epicPhase(e) === "merged";
+
+/** Ô PR của epic: trạng thái, nguyên nhân chưa merge được và mọi nút liên quan PR (Mở PR, Kiểm tra, Sửa, Tạo PR). */
+function PrPanel({
+  e,
+  busy,
+  onAction,
+}: {
+  e: EpicInfo;
+  busy: boolean;
+  onAction: (a: "pr" | "check" | "fix") => void;
+}) {
+  const phase = epicPhase(e);
+  const pr = e.epic_pr;
+  const chk = e.check && (!pr || e.check.pr?.number === pr.number || !e.check.pr) ? e.check : null;
+  const openPr = pr?.state === "OPEN" ? pr : null;
+  const canFix = phase === "push" || phase === "conflict" || phase === "checks";
+  const info: Record<EpicPhase, { tone: string; title: string; text: string }> = {
+    working: { tone: "", title: "Đang làm", text: `Còn ${e.open} task. PR được tạo hoặc cập nhật tự động khi task xong.` },
+    fixing: { tone: "", title: `${e.fix_task} đang sửa`, text: "Xong thì PR tự cập nhật. Kiểm tra lại sau." },
+    merged: { tone: "good", title: "Đã merge", text: `Mọi thay đổi của epic đã nằm trong ${e.base}.` },
+    push: { tone: "bad", title: "Chưa tạo được PR", text: "Hook trước khi push (test, build) chặn lại. Bấm Sửa để tạo task sửa trong epic." },
+    conflict: {
+      tone: "bad",
+      title: `PR #${pr?.number} conflict với ${e.base}`,
+      text: "Bấm Sửa để tạo task ghép main mới và giải conflict ngay trong epic.",
+    },
+    checks: { tone: "bad", title: `PR #${pr?.number} có check CI lỗi`, text: "Bấm Sửa để tạo task sửa trong epic." },
+    pending: { tone: "warn", title: `PR #${pr?.number}: check CI đang chạy`, text: "Kiểm tra lại khi check chạy xong." },
+    ready: {
+      tone: "good",
+      title: `PR #${pr?.number} sẵn sàng`,
+      text: chk ? "Mở PR trên GitHub để merge." : "Mở PR để merge. Bấm Kiểm tra nếu GitHub báo không merge được.",
+    },
+    nopr: {
+      tone: "warn",
+      title: "Chưa có PR",
+      text: pr?.state === "CLOSED" ? `PR #${pr.number} đã bị đóng mà chưa merge. Bấm Tạo PR để tạo lại.` : "Bấm Tạo PR.",
+    },
+  };
+  const box = info[phase];
+  return (
+    <div className={`pr-panel ${box.tone}`}>
+      <div className="pr-panel-head">
+        <div>
+          <b>{box.title}</b>
+          <p>{chk?.cause && canFix ? chk.summary : box.text}</p>
+          {chk?.cause && canFix && <p className="muted">{box.text}</p>}
+        </div>
+        <div className="pr-panel-actions">
+          {openPr && (
+            <button className={phase === "ready" ? "primary" : ""} onClick={() => window.open(openPr.url, "_blank")}>
+              Mở PR #{openPr.number}
+            </button>
+          )}
+          {phase !== "working" && phase !== "merged" && (
+            <button disabled={busy} onClick={() => onAction("check")} title="Hỏi GitHub và git xem vì sao PR chưa merge được">
+              Kiểm tra
+            </button>
+          )}
+          {canFix && (
+            <button className="primary" disabled={busy} onClick={() => onAction("fix")} title="Tạo một task sửa ngay trong epic">
+              Sửa
+            </button>
+          )}
+          {(phase === "nopr" || phase === "push") && (
+            <button className={phase === "nopr" ? "primary" : ""} disabled={busy} onClick={() => onAction("pr")}>
+              {phase === "push" ? "Thử lại" : "Tạo PR"}
+            </button>
+          )}
+          {openPr && phase !== "working" && phase !== "fixing" && (e.unpushed ?? 0) > 0 && (
+            <button disabled={busy} onClick={() => onAction("pr")} title="Epic trên máy có commit chưa có trên PR">
+              Đẩy {e.unpushed} commit lên PR
+            </button>
+          )}
+        </div>
+      </div>
+      {canFix && chk && chk.conflicts.length > 0 && (
+        <div className="pr-panel-list">
+          File conflict:
+          {chk.conflicts.map((f) => (
+            <code key={f}>{f}</code>
+          ))}
+        </div>
+      )}
+      {canFix && chk && chk.failing_checks.length > 0 && (
+        <div className="pr-panel-list">
+          Check lỗi:
+          {chk.failing_checks.map((c) => (
+            <a key={c.name + c.url} href={c.url} target="_blank" rel="noreferrer">
+              {c.name}
+            </a>
+          ))}
+        </div>
+      )}
+      {phase === "push" && e.pr_error && (
+        <details>
+          <summary>Log lúc push</summary>
+          <pre className="output">{e.pr_error}</pre>
+        </details>
+      )}
+      <div className="pr-panel-foot muted small">
+        {pr && (
+          <a href={pr.url} target="_blank" rel="noreferrer">
+            PR #{pr.number} · {PR_STATE[pr.state] ?? pr.state}
+          </a>
+        )}
+        {chk && <span>Kiểm tra lúc {new Date(chk.at * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</span>}
+      </div>
+    </div>
+  );
+}
 
 /** Thanh bước tiến của epic: task xong → ghép vào epic → PR → merge, kèm ô số liệu. */
 function EpicProgress({ e }: { e: EpicInfo }) {
@@ -506,8 +644,8 @@ function EpicProgress({ e }: { e: EpicInfo }) {
     { label: "Task xong", sub: `${e.done}/${e.total} task`, st: tasksDone ? "done" : "now" },
     { label: "Ghép vào epic", sub: tasksDone ? "đã squash" : "đang ghép", st: tasksDone ? "done" : "todo" },
     {
-      label: e.merged_via ? e.merged_via : e.epic_pr ? `PR #${e.epic_pr.number}` : "Tạo PR",
-      sub: merged ? (e.merged_via ? "đã merge thay PR epic" : "đã xong") : prOpen ? "đang mở, chờ review" : e.epic_pr ? PR_STATE[e.epic_pr.state] ?? "" : "chưa tạo",
+      label: e.epic_pr ? `PR #${e.epic_pr.number}` : "Tạo PR",
+      sub: merged ? "đã xong" : prOpen ? "đang mở, chờ review" : e.epic_pr ? PR_STATE[e.epic_pr.state] ?? "" : "chưa tạo",
       st: merged ? "done" : tasksDone ? "now" : "todo",
     },
     { label: "Merge", sub: `vào ${e.base}`, st: merged ? "done" : "todo" },
@@ -551,7 +689,7 @@ let epicsCache: EpicInfo[] | null = null;
 const diffCache = new Map<string, EpicDiff>();
 
 // Thứ tự trong nhóm: đang làm, chờ merge PR, dev xong, đã merge
-const EPIC_RANK: Record<string, number> = { run: 0, warn: 1, ok: 2, closed: 3, merged: 4 };
+const EPIC_RANK: Record<string, number> = { run: 0, bad: 1, warn: 2, ok: 3, closed: 4, merged: 5 };
 const loadSet = (key: string) => new Set<string>(JSON.parse(localStorage.getItem(key) || "[]"));
 const saveSet = (key: string, set: Set<string>) => localStorage.setItem(key, JSON.stringify([...set]));
 
@@ -775,7 +913,7 @@ function EpicsTab({ state }: { state: AppState }) {
   // Dự án đang thử epic nào ở repo chính (để cảnh báo khi chuyển sang epic khác)
   const tryingOther = current ? epics?.find((e) => e.project === current.project && e.trying && e.epic !== current.epic) : undefined;
 
-  const act = async (action: "pr" | "open" | "terminal" | "prepare" | "try" | "tryBack") => {
+  const act = async (action: "pr" | "check" | "fix" | "open" | "terminal" | "prepare" | "try" | "tryBack") => {
     if (!current) return;
     if (
       action === "try" &&
@@ -796,8 +934,25 @@ function EpicsTab({ state }: { state: AppState }) {
       )
     )
       return;
+    if (action === "fix") {
+      const chk = current.check;
+      const what =
+        current.pr_error && !chk?.cause
+          ? "push bị hook chặn"
+          : chk?.cause === "conflict" || epicPhase(current) === "conflict"
+            ? "conflict với " + current.base
+            : chk?.summary ?? "lỗi của PR";
+      if (
+        !confirm(
+          `Tạo một task trong ${current.epic} để sửa: ${what}.\n\nWorker (sonnet) sửa ngay trong epic, chạy kiểm tra bắt buộc, xong thì PR tự cập nhật. Không cần planner.`,
+        )
+      )
+        return;
+    }
     setBusy(true);
     const waiting: Record<string, string> = {
+      check: "Đang kiểm tra PR…",
+      fix: "Đang kiểm tra lại và tạo task sửa…",
       pr: "Đang push và tạo PR…",
       prepare: "Đang lấy nhánh về máy…",
       try: "Đang chuyển repo chính sang code của epic…",
@@ -806,7 +961,8 @@ function EpicsTab({ state }: { state: AppState }) {
     setOutput(waiting[action] ?? "");
     try {
       const result = await api.epicAction(current.project, current.epic, action);
-      const report = action === "pr" || action === "prepare" || action === "try" || action === "tryBack";
+      const report =
+        action === "pr" || action === "check" || action === "fix" || action === "prepare" || action === "try" || action === "tryBack";
       if (report) setOutput(`${result.output}\n[exit ${result.code}]`);
       else if (result.code !== 0) setOutput(result.output);
       if (report) {
@@ -887,51 +1043,16 @@ function EpicsTab({ state }: { state: AppState }) {
               <button disabled={busy || !current.worktree} title={noFolder} onClick={() => act("terminal")}>
                 Mở Terminal
               </button>
-              {epicMerged(current) && !current.cleaned ? (
+              {epicMerged(current) && !current.cleaned && (
                 <button disabled={busy} onClick={cleanup} title="Xóa worktree, nhánh epic/task trên máy và origin, log thô. Giữ task, commit, PR, log .log">
                   Dọn epic
                 </button>
-              ) : !current.cleaned && current.local && current.files > 0 && current.epic_pr?.state !== "OPEN" && !current.merged_via ? (
-                // Thường hệ thống tự tạo PR sau mỗi task xong (AUTO_PR); nút chỉ hiện khi chưa có PR nào đang mở
-                <button className="primary" disabled={busy} onClick={() => act("pr")} title={`Đẩy epic và tạo PR vào ${current.base}`}>
-                  Tạo PR
-                </button>
-              ) : !current.cleaned && current.local && current.epic_pr?.state === "OPEN" && (current.unpushed ?? 0) > 0 ? (
-                // PR tự cập nhật sau mỗi task; nút chỉ hiện khi epic trên máy có commit chưa đẩy (sửa tay, lần tự đẩy lỗi)
-                <button
-                  className="primary"
-                  disabled={busy}
-                  onClick={() => act("pr")}
-                  title={`Epic trên máy có ${current.unpushed} commit chưa có trên PR #${current.epic_pr.number}`}
-                >
-                  Đẩy {current.unpushed} commit lên PR
-                </button>
-              ) : null}
+              )}
             </header>
             <div className="epic-body">
               <div className="epic-meta">
                 <EpicProgress e={current} />
-                {current.merged_via && (
-                  <p>
-                    Code vào {current.base} qua {current.merged_via}
-                    {current.merged_via_url && (
-                      <>
-                        :{" "}
-                        <a href={current.merged_via_url} target="_blank" rel="noreferrer">
-                          {current.merged_via_url}
-                        </a>
-                      </>
-                    )}
-                  </p>
-                )}
-                {current.epic_pr && (
-                  <p>
-                    PR #{current.epic_pr.number} · {PR_STATE[current.epic_pr.state] ?? current.epic_pr.state}:{" "}
-                    <a href={current.epic_pr.url} target="_blank" rel="noreferrer">
-                      {current.epic_pr.url}
-                    </a>
-                  </p>
-                )}
+                {!originOnly && <PrPanel e={current} busy={busy} onAction={act} />}
                 {current.trying && (
                   <p className="trying-note">
                     Repo <code>{repoPath}</code> đang ở code của epic này: chạy hoặc load lại app/extension ở đó để thử. Có task mới
@@ -969,11 +1090,7 @@ function EpicsTab({ state }: { state: AppState }) {
               {current.cleaned ? (
                 <div className="empty">
                   Đã merge vào {current.base}
-                  {current.merged_via
-                    ? ` qua ${current.merged_via}`
-                    : current.epic_pr?.state === "MERGED"
-                      ? ` (PR #${current.epic_pr.number})`
-                      : ""}
+                  {current.epic_pr?.state === "MERGED" ? ` (PR #${current.epic_pr.number})` : ""}
                   . Worktree và nhánh epic đã được
                   dọn; code nằm trong {current.base}, tổng kết ở file kế hoạch.
                 </div>

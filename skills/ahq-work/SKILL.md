@@ -42,7 +42,8 @@ Cách hỏi:
 ## Không bao giờ
 - Push, tạo hoặc merge PR. Checkout, commit hay merge vào nhánh epic hoặc nhánh chính (hệ thống tự ghép).
 - Sửa file ngoài thư mục worktree hiện tại.
-- Ghi vào repo chính của dự án (dòng "Repo chính" ở đầu prompt), kể cả `node_modules`: không symlink `node_modules` từ repo chính sang worktree, không chạy `npm install` (yarn, pnpm) ở đó. Worktree thiếu gói mà cần chạy test, build thì cài trong worktree (`npm ci`). Ở chế độ NHANH thường không cần cài gói.
+- Ghi vào repo chính của dự án (dòng "Repo chính" ở đầu prompt), kể cả `node_modules`. Hệ thống tự chuẩn bị `node_modules` cho worktree (thường là liên kết chỉ đọc tới repo chính, xem dòng node_modules ở đầu prompt): không tự symlink, không chạy `npm install`/`npm ci` (yarn, pnpm). Cần thêm thư viện thì dừng lại và hỏi.
+- Bỏ qua hook git của repo (`git commit --no-verify`): commit bị hook chặn (vd eslint) thì sửa lỗi rồi commit lại. Hook cũng chạy khi task được ghép vào epic; lỗi ở đó làm task bị trả về.
 - Tắt test, hoặc sửa test cho pass mà không sửa nguyên nhân. Ở chế độ ĐẦY ĐỦ: bỏ qua bước kiểm tra.
 - Kết thúc mà chưa chuyển trạng thái task bằng một trong ba lệnh: `ahq finish`, `ahq ask`, hoặc `ahq fail $AHQ_TASK_ID "<lý do>"`.
 
