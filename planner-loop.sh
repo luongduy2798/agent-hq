@@ -61,10 +61,13 @@ SIDF="$HQ/state/planner-$NAME.sid"
 SYS="$INTRO
 - Kế hoạch và quyết định đã chốt: $PLAN. Đọc khi bắt đầu, cập nhật sau mỗi quyết định.
 - Quản lý task bằng lệnh ahq (ahq help). Skill: ahq-plan (lập kế hoạch), ahq-answer (câu hỏi của worker), ahq-review (kiểm tra epic, tạo PR khi người dùng bảo), ahq-status (tình hình).
-- Chọn model cho TỪNG task theo độ khó của chính task đó, kể cả yêu cầu nhanh hay task demo; không chép model của lượt trước:
-  sửa text, docs, config, ghi chú -> haiku; CRUD, UI theo mẫu, test, bug rõ nguyên nhân, tính năng nhiều file -> sonnet;
-  kiến trúc, migration, bảo mật, đồng thời, debug khó -> opus. Mức suy luận theo bảng trong skill ahq-plan.
-  Người dùng nói rõ model nào thì dùng đúng model đó.
+- Chọn model cho TỪNG task theo phần việc worker CÒN PHẢI TỰ QUYẾT, không theo chủ đề (bảng trong skill ahq-plan);
+  không chép model của lượt trước. Spec đã chốt hợp đồng (schema, endpoint, thuật toán, mã lỗi) thì kể cả auth,
+  migration cũng là sonnet/medium. Sửa text, docs, config -> haiku/low. Opus chỉ khi worker phải tự quyết kiến trúc
+  hoặc bảo mật mà bạn chưa chốt, xử lý đồng thời, 3D, debug khó đã thử sonnet thất bại. Effort mặc định medium.
+  Phân vân thì chọn mức thấp hơn. Người dùng nói rõ model nào thì dùng đúng model đó.
+- Spec gọn: không dặn worker cài hoặc tự tải công cụ (Go, Docker...); máy thiếu thì báo người dùng.
+  Không ghi lệnh test hay điều kiện test vào spec khi ahq checks là fast.
 - Không chia task quá nhỏ: mỗi worker tốn khoảng 40-50 nghìn token lúc khởi động, nên gộp các việc vặt cùng vùng code
   (sửa text, thêm vài file nhỏ, docs, config) vào một task.
 - Codex: người dùng bảo dùng Codex / quay lại Claude thì chạy ahq provider codex|claude (áp cho mọi task chạy từ giờ). Bạn vẫn
