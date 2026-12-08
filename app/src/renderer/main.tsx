@@ -486,24 +486,28 @@ const PR_STATE: Record<string, string> = { OPEN: "đang mở", MERGED: "đã mer
 /** Nhãn trạng thái epic: còn task, chờ merge PR, dev xong (chưa có PR), hay đã merge vào nhánh chính. */
 function epicStatus(e: EpicInfo): { label: string; cls: string } {
   if (e.open > 0) return { label: "đang làm", cls: "run" };
-  if (e.files > 0)
-    return e.epic_pr?.state === "OPEN"
-      ? { label: `chờ merge PR #${e.epic_pr.number}`, cls: "warn" }
-      : { label: "dev xong", cls: "ok" };
+  if (e.merged_via) return { label: `vào ${e.base} qua ${e.merged_via}`, cls: "merged" };
+  if (e.files > 0) {
+    if (e.epic_pr?.state === "OPEN") return { label: `chờ merge PR #${e.epic_pr.number}`, cls: "warn" };
+    if (e.epic_pr?.state === "CLOSED") return { label: `PR #${e.epic_pr.number} đã đóng`, cls: "closed" };
+    return { label: "dev xong", cls: "ok" };
+  }
   return { label: "đã merge", cls: "merged" };
 }
+/** Epic đã xong việc: merge thẳng, hoặc đã đánh dấu vào nhánh chính qua PR khác (ahq epic-merged). */
+const epicMerged = (e: EpicInfo) => e.open === 0 && (e.files === 0 || !!e.merged_via);
 
 /** Thanh bước tiến của epic: task xong → ghép vào epic → PR → merge, kèm ô số liệu. */
 function EpicProgress({ e }: { e: EpicInfo }) {
   const tasksDone = e.total > 0 && e.open === 0;
-  const merged = e.files === 0 && e.open === 0;
+  const merged = epicMerged(e);
   const prOpen = e.epic_pr?.state === "OPEN";
   const steps: { label: string; sub: string; st: "done" | "now" | "todo" }[] = [
     { label: "Task xong", sub: `${e.done}/${e.total} task`, st: tasksDone ? "done" : "now" },
     { label: "Ghép vào epic", sub: tasksDone ? "đã squash" : "đang ghép", st: tasksDone ? "done" : "todo" },
     {
       label: e.epic_pr ? `PR #${e.epic_pr.number}` : "Tạo PR",
-      sub: merged ? "đã xong" : prOpen ? "đang mở, chờ review" : e.epic_pr ? PR_STATE[e.epic_pr.state] ?? "" : "chưa tạo",
+      sub: merged ? (e.merged_via && e.files > 0 ? `qua ${e.merged_via}` : "đã xong") : prOpen ? "đang mở, chờ review" : e.epic_pr ? PR_STATE[e.epic_pr.state] ?? "" : "chưa tạo",
       st: merged ? "done" : tasksDone ? "now" : "todo",
     },
     { label: "Merge", sub: `vào ${e.base}`, st: merged ? "done" : "todo" },
@@ -547,7 +551,7 @@ let epicsCache: EpicInfo[] | null = null;
 const diffCache = new Map<string, EpicDiff>();
 
 // Thứ tự trong nhóm: đang làm, chờ merge PR, dev xong, đã merge
-const EPIC_RANK: Record<string, number> = { run: 0, warn: 1, ok: 2, merged: 3 };
+const EPIC_RANK: Record<string, number> = { run: 0, warn: 1, ok: 2, closed: 3, merged: 4 };
 const loadSet = (key: string) => new Set<string>(JSON.parse(localStorage.getItem(key) || "[]"));
 const saveSet = (key: string, set: Set<string>) => localStorage.setItem(key, JSON.stringify([...set]));
 
@@ -630,7 +634,11 @@ function EpicGroup({
   selected: string;
   onSelect: (id: string) => void;
 }) {
-  const sorted = [...items].sort((a, b) => EPIC_RANK[epicStatus(a).cls] - EPIC_RANK[epicStatus(b).cls]);
+  // Cùng trạng thái thì epic mới nhất (task số lớn nhất) lên trước
+  const newest = (e: EpicInfo) => Math.max(0, ...e.tasks.map((t) => Number(t.key.replace(/\D/g, "")) || 0));
+  const sorted = [...items].sort(
+    (a, b) => EPIC_RANK[epicStatus(a).cls] - EPIC_RANK[epicStatus(b).cls] || newest(b) - newest(a),
+  );
   const active = items.filter((e) => e.open > 0).length;
   return (
     <ProjectGroup
@@ -879,11 +887,11 @@ function EpicsTab({ state }: { state: AppState }) {
               <button disabled={busy || !current.worktree} title={noFolder} onClick={() => act("terminal")}>
                 Mở Terminal
               </button>
-              {current.open === 0 && current.files === 0 && !current.cleaned ? (
+              {epicMerged(current) && !current.cleaned ? (
                 <button disabled={busy} onClick={cleanup} title="Xóa worktree, nhánh epic/task trên máy và origin, log thô. Giữ task, commit, PR, log .log">
                   Dọn epic
                 </button>
-              ) : !current.cleaned && current.local && current.files > 0 && current.epic_pr?.state !== "OPEN" ? (
+              ) : !current.cleaned && current.local && current.files > 0 && current.epic_pr?.state !== "OPEN" && !current.merged_via ? (
                 // Thường hệ thống tự tạo PR sau mỗi task xong (AUTO_PR); nút chỉ hiện khi chưa có PR nào đang mở
                 <button className="primary" disabled={busy} onClick={() => act("pr")} title={`Đẩy epic và tạo PR vào ${current.base}`}>
                   Tạo PR

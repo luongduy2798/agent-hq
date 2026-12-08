@@ -35,6 +35,9 @@ ahq pr EPIC|ID [--project P]            Push epic (hoặc nhánh task không có
 ahq cleanup [EPIC] [--project P | --all] [--dry-run]
                                        Dọn epic đã merge hết vào nhánh chính: worktree, nhánh trên máy và origin,
                                        log thô (.jsonl); ghi tổng kết vào file kế hoạch. Task trên board giữ nguyên
+ahq epic-merged EPIC --via "PR #5" [--project P] [--undo]
+                                       Đánh dấu code của epic đã vào nhánh chính qua PR khác (squash lại, sửa conflict
+                                       ở nhánh khác): app hiện "đã vào main", ahq cleanup dọn được epic này
 ahq try EPIC [--project P]              Đưa thư mục repo chính sang code mới nhất của epic để chạy thử (detached HEAD;
                                        giữ file không track như .env, node_modules). Chạy lại để cập nhật bản thử.
 ahq try --back [--project P]           Đưa repo chính về nhánh trước khi thử
@@ -164,7 +167,7 @@ cleanup_epic() {
 }
 
 cleanup_epic_run() {
-  local name="$1" tasks="$2" dry="$3" head="epic/$1" wt tip ref open prs openpr merged files remote dels urls list plan left t b wl
+  local name="$1" tasks="$2" dry="$3" head="epic/$1" wt tip ref open prs openpr merged files remote dels urls list plan left t b wl tip_checked=""
   wt=$(epic_wt "$name")
   open=$(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "Cancelled") | .key] | join(", ")')
   [ -z "$open" ] || { echo "$head: bỏ qua, còn task chưa xong ($open)"; return 0; }
@@ -182,7 +185,11 @@ cleanup_epic_run() {
   fi
 
   merged=false
-  if [ -n "$tip" ]; then
+  # Đã đánh dấu vào nhánh chính qua PR khác (ahq epic-merged): không cần so commit hay nội dung
+  if [ -n "$tip" ] && [ -s "$HQ/state/epic-$PROJECT-$name.merged-via" ]; then
+    merged=true; tip_checked=1
+  fi
+  if [ -n "$tip" ] && [ -z "$tip_checked" ]; then
     prs=$(cd "$REPO_DIR" && gh pr list --head "$head" --state all --json state,headRefOid,url 2>/dev/null) || prs=""
     openpr=$(printf '%s' "${prs:-[]}" | jq -r '[.[] | select(.state == "OPEN") | .url] | join(" ")')
     [ -z "$openpr" ] || { echo "$head: bỏ qua, PR đang mở chưa merge ($openpr)"; return 0; }
@@ -249,6 +256,7 @@ cleanup_epic_run() {
   for t in $(printf '%s' "$tasks" | jq -r '.[] | .key'); do
     rm -f "$HQ/logs/$t.jsonl" "$HQ/state/$t.id" "$HQ/state/$t.summary" "$HQ/state/$t.conflicts" "$HQ/state/$t.runner"
   done
+  # Giữ file merged-via để app vẫn hiện epic vào nhánh chính qua PR nào
   rm -f "$HQ/state/epic-$PROJECT-$name.done"
 
   # Ghi lại vào file kế hoạch (của nhóm nếu dự án thuộc nhóm) để planner vẫn nắm được epic này
@@ -496,11 +504,13 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
           fi
         fi
         trying=false; [ "$(try_get epic)" = "$name" ] && trying=true
-        printf '%s' "$e" | jq -c --arg wt "$wt" --argjson ex "$([ -d "$wt" ] && echo true || echo false)" --argjson trying "$trying" \
+        via=$(head -n1 "$HQ/state/epic-$p-$name.merged-via" 2>/dev/null)
+        printf '%s' "$e" | jq -c --arg via "$via" --arg wt "$wt" --argjson ex "$([ -d "$wt" ] && echo true || echo false)" --argjson trying "$trying" \
           --argjson unpushed "${unpushed:-0}" \
           --argjson lb "$local_branch" --argjson ahead "${ahead:-0}" --arg base "$BASE_BRANCH" --arg cmp "$cmp" --arg ref "$ref" \
           '. + {worktree: (if $ex then $wt else "" end), local: $lb, files: $ahead, base: $base, compare: $cmp, trying: $trying, unpushed: $unpushed,
-                cleaned: ($ref == "" and ($ex | not) and .open == 0)}'
+                cleaned: ($ref == "" and ($ex | not) and .open == 0),
+                merged_via: (if $via == "" then null else $via end)}'
       done
     done | jq -s . ;;
 
@@ -609,6 +619,28 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
         cleanup_epic "$name" "$(printf '%s' "$all" | jq -c --arg e "$e" '[.[] | select(.epic == $e)]')" "$dry"
       done
     done ;;
+
+  epic-merged)
+    # Code của epic đã vào nhánh chính qua một PR khác (vd task squash epic rồi sửa conflict ở nhánh riêng)
+    [ -n "$1" ] || die "Dùng: ahq epic-merged EPIC --via \"PR #5\" [--project P] [--undo]"
+    name="${1#epic/}"; shift; via=""; undo=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --project) AHQ_PROJECT="$2"; shift 2 ;;
+        --via) via="$2"; shift 2 ;;
+        --undo) undo=1; shift ;;
+        *) die "Tham số không rõ: $1" ;;
+      esac
+    done
+    require_project ""
+    f="$HQ/state/epic-$PROJECT-$name.merged-via"
+    if [ -n "$undo" ]; then rm -f "$f"; echo "epic/$name ($PROJECT): bỏ đánh dấu đã vào $BASE_BRANCH"; exit 0; fi
+    [ -n "$via" ] || die "Cần --via: PR đã đưa code của epic vào $BASE_BRANCH (vd \"PR #5\")"
+    open=$(api GET "tasks?project=$(uri "$PROJECT")" | jq -r --arg e "epic/$name" \
+      '[.[] | select(.epic == $e and .status != "Done" and .status != "Cancelled") | .key] | join(", ")') || exit 1
+    [ -z "$open" ] || die "epic/$name còn task chưa xong ($open)"
+    mkdir -p "$HQ/state" && printf '%s\n' "$via" > "$f"
+    echo "epic/$name ($PROJECT): đánh dấu đã vào $BASE_BRANCH qua $via. Dọn: ahq cleanup $name --project $PROJECT" ;;
 
   try)
     back=""; name=""; proj=""

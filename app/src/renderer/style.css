@@ -511,6 +511,10 @@ table.projects {
   background: #102a2e;
   color: #b5e9f1;
 }
+.pill.closed {
+  background: #2a2624;
+  color: #b3aaa0;
+}
 .pill.merged {
   background: #261d38;
   color: #c4a8ff;
