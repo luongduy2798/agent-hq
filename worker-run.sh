@@ -127,6 +127,7 @@ INFO="Task $KEY: $NAME
 Dự án: $PROJECT ($REPO_DIR)
 Task ID: $KEY
 Thư mục làm việc: $WT (git worktree, nhánh $BRANCH)
+Repo chính $REPO_DIR là môi trường người dùng đang dùng: KHÔNG ghi gì vào đó, kể cả node_modules. Không symlink node_modules (hay thư mục nào) từ repo chính sang worktree, không chạy npm/yarn/pnpm install trong repo chính. Cần cài gói để chạy test, build thì cài ngay trong worktree (vd npm ci); thêm thư viện thì chỉ sửa package.json và lockfile trong worktree.
 ${EPIC:+Nhánh epic: $EPIC (trên máy). Khi bạn chạy ahq finish, nhánh task được tự ghép vào epic.
 }Vùng code của task: ${AREA:-không chỉ định, giữ thay đổi gọn trong phạm vi task}
 Mức tự chủ: $AUTONOMY

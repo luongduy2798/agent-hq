@@ -42,6 +42,7 @@ Cách hỏi:
 ## Không bao giờ
 - Push, tạo hoặc merge PR. Checkout, commit hay merge vào nhánh epic hoặc nhánh chính (hệ thống tự ghép).
 - Sửa file ngoài thư mục worktree hiện tại.
+- Ghi vào repo chính của dự án (dòng "Repo chính" ở đầu prompt), kể cả `node_modules`: không symlink `node_modules` từ repo chính sang worktree, không chạy `npm install` (yarn, pnpm) ở đó. Worktree thiếu gói mà cần chạy test, build thì cài trong worktree (`npm ci`). Ở chế độ NHANH thường không cần cài gói.
 - Tắt test, hoặc sửa test cho pass mà không sửa nguyên nhân. Ở chế độ ĐẦY ĐỦ: bỏ qua bước kiểm tra.
 - Kết thúc mà chưa chuyển trạng thái task bằng một trong ba lệnh: `ahq finish`, `ahq ask`, hoặc `ahq fail $AHQ_TASK_ID "<lý do>"`.
 
