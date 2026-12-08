@@ -103,6 +103,20 @@ export const CONFIG_FIELDS: readonly {
   },
   { key: "DEFAULT_EFFORT", label: "Mức suy luận mặc định của worker", secret: false, options: EFFORT_OPTIONS },
   { key: "WORKER_MAX_TURNS", label: "Số lượt tối đa mỗi lần chạy", secret: false },
+  {
+    key: "WORKER_CHECKS",
+    label: "Kiểm tra khi worker làm task",
+    secret: false,
+    options: [
+      { value: "full", label: "Đầy đủ: chạy test, lint, build trước khi báo xong" },
+      {
+        value: "fast",
+        label: "Nhanh: bỏ test, lint, build (đang phát triển)",
+        title: "Worker chỉ đọc lại diff rồi commit. Task rủi ro: planner ghi \"Bắt buộc kiểm tra: <lệnh>\" trong spec",
+      },
+    ],
+    unset: "Chưa đặt (mặc định: Đầy đủ)",
+  },
   { key: "PLANNER_MODEL", label: "Model của planner", secret: false, options: PLANNER_MODEL_OPTIONS },
   {
     key: "PLANNER_REMOTE_CONTROL",

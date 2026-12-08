@@ -100,6 +100,11 @@ for st in Resume Ready; do
   query_status "$st" | fair_order | while IFS= read -r page; do
     [ "$(( ${MAX_WORKERS:-3} - $(running) ))" -le 0 ] && break
     id=$(printf '%s' "$page" | jq -r '.id')
+    # Hết giới hạn sử dụng Claude (state/claude-limit): chưa mở worker Claude, task Codex vẫn chạy
+    if claude_limited; then
+      tmodel=$(printf '%s' "$page" | jq -r '.model // ""')
+      case "$tmodel" in codex|codex/*) ;; *) [ "${WORKER_PROVIDER:-claude}" = codex ] || continue ;; esac
+    fi
     if [ "$st" = "Ready" ] && ! deps_done "$page"; then
       set_status "$id" Waiting Ready && log "$(task_key "$id") còn phụ thuộc -> Waiting"
       continue

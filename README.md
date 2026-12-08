@@ -125,8 +125,13 @@ Mỗi worker Claude nạp khoảng 40-50 nghìn token lúc khởi động (syste
 - **Gộp việc nhỏ:** planner gộp các việc vặt cùng vùng code (sửa text, vài file nhỏ, docs, config) vào một task, thay vì mỗi việc một task.
 - **Dùng lại cache:** khoảng 26 nghìn token đầu prompt của worker Claude giống nhau giữa các worker cùng model. Khi nhiều worker khởi động cùng lúc, worker đầu chạy ngay và tạo cache; các worker còn lại chờ `WORKER_START_GAP` giây (mặc định 5) rồi cùng chạy, đọc phần đó từ cache, rẻ hơn khoảng 10 lần so với ghi mới. Cache còn nóng (có worker cùng model khởi động trong `WORKER_CACHE_WARM` giây, mặc định 240) thì worker mới chạy ngay. Đặt `WORKER_START_GAP=0` để tắt.
 - **Tóm tắt task phụ thuộc:** task có `blocked_by` nhận tóm tắt (`ahq finish`) của các task đó trong prompt, nên ít phải đọc lại code để biết task trước đã làm gì.
+- **Chế độ kiểm tra `WORKER_CHECKS`** (Cài đặt của app: "Kiểm tra khi worker làm task", xem bằng `ahq checks`):
+  - `full` (mặc định): worker chạy test, lint, build và sửa tới khi pass trước khi báo xong.
+  - `fast` (đang phát triển): worker không chạy test, lint, build hay typecheck, không viết test mới, không dựng database, không chụp màn hình; chỉ đọc lại diff, commit rồi báo xong. Task rủi ro thì planner ghi `Bắt buộc kiểm tra: <lệnh>` trong spec, worker chạy đúng lệnh đó. `/ahq-review` cũng không chạy test trừ khi bạn bảo.
+  - Đổi có hiệu lực ngay với lần chạy worker tiếp theo.
+- **Hết giới hạn sử dụng Claude** (5 giờ hoặc theo tuần): worker đang chạy dừng lại, task về Resume (không hỏi planner), và dispatcher không mở worker Claude mới tới giờ reset ghi trong câu báo (`state/claude-limit`, báo Telegram một lần). Task Codex vẫn chạy. Tới giờ reset, task đang dở tự chạy tiếp cùng phiên.
 
-Model chọn theo độ khó từng task (bảng trong skill ahq-plan): việc nhẹ dùng haiku. Codex chỉ dùng khi người dùng bảo.
+Model chọn theo phần việc worker còn phải tự quyết (bảng trong skill ahq-plan), không theo chủ đề: planner đã đọc code và chốt hợp đồng chi tiết thì worker chỉ làm theo, mặc định sonnet/medium (kể cả task auth, migration); việc nhẹ dùng haiku; opus chỉ khi worker phải tự quyết kiến trúc hoặc làm phần thật khó. Codex chỉ dùng khi người dùng bảo.
 
 ## Worker Codex
 Task có model `codex` được làm bằng Codex CLI trên máy (`codex exec`) thay cho Claude, dùng model và tài khoản trong `~/.codex/config.toml`. Model `codex/<slug>` chạy một model Codex cụ thể (vd `codex/gpt-6.2-astra`). 
@@ -155,7 +160,7 @@ Quy trình giống worker Claude: worktree riêng, `ahq finish` / `ahq ask` / `a
 
 ## Trường của task trên board
 `key` (T-12), name, project, status, epic, area, spec, blocked_by, model, effort, autonomy, question, answer, session_id, branch, pr, attempts, turns, cost_usd, escalated, source_url (link trang gốc của task import từ bản cũ), run_model (model thật lần chạy gần nhất).
-cost_usd là chi phí quy đổi theo giá API do Claude Code báo, dùng để so sánh độ nặng giữa các task. Mỗi thay đổi được ghi vào lịch sử task (ai làm: planner, worker, dispatcher, web).
+cost_usd là chi phí quy đổi theo giá API do Claude Code báo, dùng để so sánh độ nặng giữa các task. Claude Code báo chi phí cộng dồn của cả phiên, nên khi task chạy tiếp (resume) worker chỉ cộng phần tăng thêm (trước 08/12/2026, số của task chạy nhiều lần bị cộng trùng). Mỗi thay đổi được ghi vào lịch sử task (ai làm: planner, worker, dispatcher, web).
 
 ## Cấu trúc thư mục
 ```

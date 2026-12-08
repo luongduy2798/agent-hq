@@ -30,14 +30,23 @@ Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn khôn
   - Hai task sửa cùng file hoặc cùng module cũng phải xếp tuần tự, để tránh conflict.
   - Còn lại cho chạy song song.
 - **Spec phải tự đủ:** worker không biết gì về cuộc trò chuyện này. Spec gồm mục tiêu, điều kiện hoàn thành, test cần pass, file nên xem, và các quyết định liên quan trong plan.
+- **Spec gọn:** chỉ chép phần hợp đồng liên quan tới task, không dán bối cảnh hay hợp đồng của cả epic (spec nằm trong prompt nên tốn token ở mọi lượt của worker). Cần thêm bối cảnh thì ghi đường dẫn file kế hoạch hoặc docs để worker tự đọc khi cần.
+- Không dặn worker cài công cụ hay tự tải toolchain. Máy thiếu công cụ thì báo người dùng.
+- **Chép logic từ repo hoặc code cũ:** ghi rõ đường dẫn file, hàm hoặc thư mục cần đọc (bạn đã xem lúc lập kế hoạch), để worker không phải clone và đọc cả repo.
+- **Chế độ kiểm tra** (`ahq checks`): ở chế độ `fast` worker không chạy test, lint, build để làm task cho nhanh. Task rủi ro (migration, sửa dữ liệu thật, auth, tiền) thì thêm một dòng `Bắt buộc kiểm tra: <lệnh>` vào spec, worker sẽ chạy đúng lệnh đó. Ở chế độ `full` không cần.
 
 ## 3. Chọn model, effort, mức tự chủ
+Chọn theo phần việc worker **còn phải tự thiết kế hoặc tìm ra**, không theo chủ đề. Bạn đã đọc code và chốt hợp đồng chi tiết (schema, endpoint, thuật toán, mã lỗi) thì phần khó đã xong ở bước lập kế hoạch: worker chỉ làm theo, dùng sonnet, kể cả task auth hay migration.
+
 | Loại task | Model | Effort |
 |---|---|---|
 | Sửa text, docs, config, ghi chú, đổi tên | haiku | low |
-| CRUD, UI theo mẫu có sẵn, viết test cho code đã có, bug rõ nguyên nhân | sonnet | medium |
-| Tính năng nhiều file, refactor vừa, bug chưa rõ nguyên nhân | sonnet | high |
-| Kiến trúc, migration, auth/bảo mật, xử lý đồng thời, debug khó | opus | high, xhigh hoặc max |
+| **Mặc định:** CRUD, UI theo mẫu có sẵn, làm theo hợp đồng đã chốt (kể cả auth, migration khi spec đã ghi rõ schema, endpoint, cách làm), viết test, bug rõ nguyên nhân | sonnet | medium |
+| Nhiều file mà worker phải tự thiết kế phần lớn, refactor vừa, port logic phức tạp từ code cũ, bug chưa rõ nguyên nhân | sonnet | high |
+| Worker phải tự quyết kiến trúc hoặc bảo mật mà bạn chưa chốt, xử lý đồng thời, thuật toán hoặc đồ họa 3D khó, debug khó đã thử với sonnet mà thất bại | opus | high (xhigh, max chỉ khi người dùng bảo) |
+
+- Opus tốn khoảng 5 lần sonnet. Phân vân giữa hai mức thì chọn mức thấp hơn. Task fail hoặc worker hỏi vì quá khó thì nâng model khi giao lại (`ahq update <ID> --model ...`).
+- Effort mặc định `medium`; chỉ dùng `high` ở các hàng ghi `high`.
 
 Chọn lại cho từng task theo bảng, kể cả task demo hay yêu cầu nhanh ("tạo thêm 2 task"): không chép model của lượt trước. Trong một đợt, các task có thể dùng model khác nhau. Người dùng nói rõ model nào thì dùng đúng model đó.
 
@@ -51,10 +60,10 @@ Mức suy luận: low < medium < high < xhigh (rất cao) < max. `ultra` chỉ c
 
 Codex hỏi bằng `ahq ask`; hệ thống gõ câu hỏi vào cửa sổ planner với dòng "[Tin tự động từ worker T-n (Codex)...]": xử lý như câu hỏi worker bình thường (skill ahq-answer).
 
-Xét cả độ rủi ro, không chỉ độ dài. Dùng `--autonomy "Ask first"` cho task có migration, sửa hoặc xóa dữ liệu, đổi API public, thêm thư viện hoặc dịch vụ mới. Còn lại dùng `Auto`.
+Xét cả độ rủi ro, không chỉ độ dài. Dùng `--autonomy "Ask first"` cho task có migration, sửa hoặc xóa dữ liệu, đổi API public, thêm thư viện hoặc dịch vụ mới **mà spec chưa chốt cách làm**. Spec đã ghi rõ schema, API, thư viện thì dùng `Auto` (hỏi duyệt lại chỉ tốn thêm một vòng chạy). Còn lại dùng `Auto`.
 
 ## 4. Trình bày trước khi tạo
-Gửi người dùng bảng: mã tạm, tên, vùng code, phụ thuộc, model/effort, mức tự chủ. Đợi người dùng đồng ý hoặc chỉnh. Nếu người dùng đã dặn "cứ tạo luôn" thì bỏ qua bước chờ.
+Gửi người dùng bảng: mã tạm, tên, vùng code, phụ thuộc, model/effort kèm lý do ngắn (vd "làm theo hợp đồng đã chốt"), mức tự chủ. Đợi người dùng đồng ý hoặc chỉnh. Nếu người dùng đã dặn "cứ tạo luôn" thì bỏ qua bước chờ.
 
 ## 5. Tạo epic và task
 ```

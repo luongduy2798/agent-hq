@@ -18,11 +18,11 @@ Task xong (Done) đã được hệ thống tự ghép (squash, mỗi task một
    git -C <worktree> diff --stat <nhánh chính>...HEAD
    git -C <worktree> diff <nhánh chính>...HEAD
    ```
-   Chạy test của dự án trong worktree đó nếu có lệnh test.
+   Chạy test của dự án trong worktree đó nếu có lệnh test, trừ khi `ahq checks` là `fast` (đang phát triển): khi đó chỉ xem log và diff, người dùng bảo chạy test thì mới chạy.
 3. Kiểm tra:
    - [ ] Đủ các task của epic, đúng spec
    - [ ] Không có thay đổi lạc đề, code tạm hay debug bị bỏ quên, secrets
-   - [ ] Test pass trên nhánh epic
+   - [ ] Test pass trên nhánh epic (chế độ `full`, hoặc khi người dùng bảo)
 4. Báo người dùng ngắn gọn: epic đã làm gì, điểm cần họ tự xem, kết quả test.
 5. Nếu có task cần sửa: `ahq reject <ID> "Cần sửa: 1) ... 2) ..."`. Worker sửa tiếp trên nhánh task, rồi được ghép lại vào epic (thành thêm một commit). Không sửa tay trong worktree epic.
 6. **Chỉ khi người dùng bảo tạo PR:** `ahq pr <tên>`. Lệnh này push `epic/<tên>` và tạo PR vào nhánh chính (đã có PR thì chỉ đẩy cập nhật). Gửi link PR cho người dùng. Bạn không bao giờ merge PR vào nhánh chính.

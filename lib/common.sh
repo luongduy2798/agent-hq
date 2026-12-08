@@ -273,6 +273,41 @@ kick() {
   return 0
 }
 
+# Chế độ kiểm tra của worker (WORKER_CHECKS trong config.env): fast = không test/lint/build (đang phát triển,
+# làm task cho nhanh), full = chạy test, lint, build trước khi báo xong (mặc định)
+checks_mode() { [ "${WORKER_CHECKS:-full}" = fast ] && echo fast || echo full; }
+
+# ---------- Hết giới hạn sử dụng Claude ----------
+# state/claude-limit chứa thời điểm (epoch) được chạy worker Claude trở lại. Hết hạn thì tự xóa.
+claude_limited() {
+  local f="$HQ/state/claude-limit" until
+  [ -f "$f" ] || return 1
+  until=$(head -n1 "$f" 2>/dev/null)
+  [ "$until" -gt "$(date +%s)" ] 2>/dev/null && return 0
+  rm -f "$f"; return 1
+}
+# limit_reset_epoch "You've hit your 5-hour limit · resets 11:40pm (Asia/Saigon)": thời điểm reset (epoch).
+# Câu báo có thể kèm ngày ("resets Dec 12, 5am"). Không đọc được thì 30 phút nữa.
+limit_reset_epoch() {
+  local text="$1" now tz mon day h m ap t
+  now=$(date +%s)
+  tz=$(printf '%s' "$text" | sed -nE 's/.*\(([A-Za-z_]+\/[A-Za-z_\/]+)\).*/\1/p')
+  if [[ "$text" =~ resets[[:space:]]+(([A-Z][a-z]{2})[[:space:]]+([0-9]{1,2}),?[[:space:]]+)?([0-9]{1,2})(:([0-9]{2}))?[[:space:]]*(am|pm) ]]; then
+    mon="${BASH_REMATCH[2]}"; day="${BASH_REMATCH[3]}"; h=$((10#${BASH_REMATCH[4]})); m="${BASH_REMATCH[6]:-00}"; ap="${BASH_REMATCH[7]}"
+    [ "$ap" = pm ] && [ "$h" -lt 12 ] && h=$((h + 12))
+    [ "$ap" = am ] && [ "$h" -eq 12 ] && h=0
+    if [ -n "$mon" ]; then
+      t=$(TZ="${tz:-$TZ}" LC_ALL=C date -j -f "%Y %b %d %H:%M:%S" "$(date +%Y) $mon $day $h:$m:00" +%s 2>/dev/null)
+      [ -n "$t" ] && [ "$t" -lt $((now - 86400)) ] && t=$(TZ="${tz:-$TZ}" LC_ALL=C date -j -f "%Y %b %d %H:%M:%S" "$(( $(date +%Y) + 1 )) $mon $day $h:$m:00" +%s 2>/dev/null)
+    else
+      t=$(TZ="${tz:-$TZ}" date -j -f "%Y-%m-%d %H:%M:%S" "$(TZ="${tz:-$TZ}" date +%Y-%m-%d) $h:$m:00" +%s 2>/dev/null)
+      [ -n "$t" ] && [ "$t" -le "$now" ] && t=$((t + 86400))
+    fi
+  fi
+  [ -n "$t" ] && [ "$t" -gt "$now" ] 2>/dev/null && { echo $((t + 60)); return; }
+  echo $((now + 1800))
+}
+
 # epic_check_done DỰ_ÁN EPIC: hết task mở trong epic thì báo người dùng (một lần cho mỗi đợt)
 epic_check_done() {
   local proj="$1" epic="$2" name flag left list
@@ -361,7 +396,7 @@ merge_into_epic() {
       "$(kv status "Needs approval")" "$(kvb escalated false)"
     echo "$key conflict lần $n -> Needs approval"
   else
-    update_task "$id" "$(kv answer "Ghép vào epic/$ename bị conflict vì task khác đã ghép trước. Rebase lên epic mới nhất: git rebase epic/$ename, giải quyết conflict, chạy lại test, commit, rồi chạy: ahq finish $key \"tóm tắt\"")" \
+    update_task "$id" "$(kv answer "Ghép vào epic/$ename bị conflict vì task khác đã ghép trước. Rebase lên epic mới nhất: git rebase epic/$ename, giải quyết conflict, kiểm tra lại theo dòng Kiểm tra, commit, rồi chạy: ahq finish $key \"tóm tắt\"")" \
       "$(kv status Resume)"
     echo "$key conflict -> Resume (rebase lên epic/$ename)"
   fi

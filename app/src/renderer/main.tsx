@@ -527,7 +527,8 @@ function EpicsTab({ state }: { state: AppState }) {
       .catch((e) => setError(message(e)));
   }, 15000);
 
-  const shownEpics = epics?.filter((e) => !filter || e.project === filter);
+  const groups = activeGroups(state.groups, state.projects.map((p) => p.name));
+  const shownEpics = epics?.filter((e) => inFilter(filter, e.project, groups));
   // Epic đang chọn bị lọc mất thì chọn epic đầu tiên còn hiện
   useEffect(() => {
     if (shownEpics && !shownEpics.some((e) => `${e.project}/${e.epic}` === selected))
@@ -656,15 +657,16 @@ function EpicsTab({ state }: { state: AppState }) {
               localStorage.setItem("ahq-epic-project", p);
             }}
             projects={state.projects.map((p) => p.name)}
+            groups={groups}
             allLabel="Tất cả dự án"
             note={(p) => {
-              const n = (epics ?? []).filter((e) => (!p || e.project === p) && e.open > 0).length;
+              const n = (epics ?? []).filter((e) => inFilter(p, e.project, groups) && e.open > 0).length;
               return n ? `${n} epic đang làm` : "";
             }}
           />
         </div>
         {error && <div className="notice bad small">{error}</div>}
-        {shownEpics?.length === 0 && <div className="empty small">Chưa có epic nào{filter ? ` của ${filter}` : ""}.</div>}
+        {shownEpics?.length === 0 && <div className="empty small">Chưa có epic nào{filter ? ` của ${filterName(filter)}` : ""}.</div>}
         {groupByProject(shownEpics ?? [], (e) => e.project, state.projects.map((p) => p.name)).map(([project, items]) => (
           <div key={project}>
             <div className="group-head">
@@ -924,29 +926,59 @@ function ProjectTag({ name }: { name?: string }) {
   );
 }
 
-/** Chọn dự án bằng select, gọn khi có nhiều dự án. allLabel: thêm lựa chọn "tất cả" (giá trị ""). */
+/** Giá trị bộ lọc của một nhóm dự án ("" = tất cả, "group:<tên>" = mọi dự án trong nhóm, còn lại là tên dự án). */
+const GROUP_PREFIX = "group:";
+/** Dự án có nằm trong bộ lọc không. Nhóm không còn (đã xóa) thì coi như tất cả. */
+function inFilter(filter: string, project: string | undefined, groups: Group[]) {
+  if (!filter) return true;
+  if (!filter.startsWith(GROUP_PREFIX)) return project === filter;
+  const g = groups.find((x) => GROUP_PREFIX + x.name === filter);
+  return !g || (!!project && g.projects.includes(project));
+}
+const filterName = (filter: string) => (filter.startsWith(GROUP_PREFIX) ? `nhóm ${filter.slice(GROUP_PREFIX.length)}` : filter);
+
+/**
+ * Chọn dự án bằng select, gọn khi có nhiều dự án. allLabel: thêm lựa chọn "tất cả" (giá trị "").
+ * groups: thêm lựa chọn theo nhóm dự án (giá trị "group:<tên>"), như bộ lọc trên board.
+ */
 function ProjectSelect({
   value,
   onChange,
   projects,
+  groups = [],
   allLabel,
   note,
 }: {
   value: string;
   onChange: (project: string) => void;
   projects: string[];
+  groups?: Group[];
   allLabel?: string;
   note?: (project: string) => string;
 }) {
-  const label = (p: string) => (note && note(p) ? `${p} · ${note(p)}` : p);
+  const label = (p: string, name = p) => (note && note(p) ? `${name} · ${note(p)}` : name);
+  const options = projects.map((p) => (
+    <option key={p} value={p}>
+      {label(p)}
+    </option>
+  ));
   return (
     <select className="project-select" value={value} onChange={(e) => onChange(e.target.value)} aria-label="Dự án">
       {allLabel !== undefined && <option value="">{note && note("") ? `${allLabel} · ${note("")}` : allLabel}</option>}
-      {projects.map((p) => (
-        <option key={p} value={p}>
-          {label(p)}
-        </option>
-      ))}
+      {groups.length > 0 ? (
+        <>
+          <optgroup label="Nhóm dự án">
+            {groups.map((g) => (
+              <option key={g.name} value={GROUP_PREFIX + g.name} title={g.projects.join(", ")}>
+                {label(GROUP_PREFIX + g.name, `${g.name} (nhóm ${g.projects.length} dự án)`)}
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="Dự án">{options}</optgroup>
+        </>
+      ) : (
+        options
+      )}
     </select>
   );
 }
@@ -1087,7 +1119,8 @@ function WorkersTab({ state }: { state: AppState }) {
   }, 5000);
 
   const projectNames = state.projects.map((p) => p.name);
-  const shown = logs.filter((l) => !filter || l.task?.project === filter);
+  const groups = activeGroups(state.groups, projectNames);
+  const shown = logs.filter((l) => inFilter(filter, l.task?.project, groups));
   const current = logs.find((l) => l.key === selected);
   useInterval(() => {
     if (!selected || mode !== "log") return;
@@ -1117,14 +1150,15 @@ function WorkersTab({ state }: { state: AppState }) {
               localStorage.setItem("ahq-workers-project", p);
             }}
             projects={projectNames}
+            groups={groups}
             allLabel="Tất cả dự án"
             note={(p) => {
-              const n = logs.filter((l) => l.running && (!p || l.task?.project === p)).length;
+              const n = logs.filter((l) => l.running && inFilter(p, l.task?.project, groups)).length;
               return n ? `${n} đang chạy` : "";
             }}
           />
         </div>
-        {shown.length === 0 && <div className="empty small">Chưa có worker nào{filter ? ` của ${filter}` : ""}.</div>}
+        {shown.length === 0 && <div className="empty small">Chưa có worker nào{filter ? ` của ${filterName(filter)}` : ""}.</div>}
         {groupByProject(shown, (l) => l.task?.project ?? "", projectNames).map(([project, items]) => (
           <div key={project || "none"}>
             <div className="group-head">

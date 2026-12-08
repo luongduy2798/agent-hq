@@ -9,6 +9,7 @@ ahq projects                            Liệt kê dự án (projects.conf)
 ahq sync-projects                       Đẩy danh sách dự án và nhóm dự án lên board
 ahq groups                              Liệt kê nhóm dự án (groups.conf: nhiều repo dùng chung một planner)
 ahq planners                            Mở/đóng cửa sổ planner cho khớp dự án và nhóm (sau khi sửa projects.conf, groups.conf)
+ahq checks                              Chế độ kiểm tra của worker (WORKER_CHECKS: fast|full), worker Claude có đang tạm dừng vì hết giới hạn không
 ahq plan [--project P | --group G]      In đường dẫn file kế hoạch (tạo nếu chưa có). Dự án trong nhóm dùng file của nhóm
 ahq list [--project P | --all] [STATUS] Task đang mở của dự án hiện tại, hoặc của cả nhóm (--all: mọi dự án)
 ahq show ID                             Chi tiết task (ID: 12 hoặc T-12)
@@ -319,6 +320,17 @@ case "$cmd" in
   planners)
     sync_planner_windows
     echo "Planner: $(planner_names | paste -sd' ' -)" ;;
+
+  checks)
+    # Chế độ kiểm tra của worker (WORKER_CHECKS) và trạng thái tạm dừng vì hết giới hạn Claude
+    if [ "$(checks_mode)" = fast ]; then
+      echo "Kiểm tra: fast (đang phát triển): worker không chạy test, lint, build. Task cần kiểm tra thì ghi \"Bắt buộc kiểm tra: <lệnh>\" trong spec."
+    else
+      echo "Kiểm tra: full: worker chạy test, lint, build trước khi báo xong."
+    fi
+    if claude_limited; then
+      echo "Worker Claude tạm dừng tới $(date -r "$(head -n1 "$HQ/state/claude-limit")" '+%H:%M %d/%m') ($(sed -n 2p "$HQ/state/claude-limit"))"
+    fi ;;
 
   list)
     filter="$(current_project)"; scope=$(group_scope)

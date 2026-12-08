@@ -105,6 +105,14 @@ if [ "$PLANNER" != "$PROJECT" ]; then
   done
 fi
 
+# Chế độ kiểm tra (WORKER_CHECKS): nhanh khi đang phát triển, đầy đủ khi cần chặt
+CHECKS=$(checks_mode)
+if [ "$CHECKS" = fast ]; then
+  CHECK_INFO="Kiểm tra: NHANH (đang phát triển, ưu tiên làm task cho nhanh). Không chạy test, lint, build hay typecheck; không viết test mới; không cài công cụ hay dựng database; không chụp màn hình. Đọc lại diff của mình, commit, rồi ahq finish (tóm tắt ghi \"chưa chạy test\"). Ngoại lệ: spec có dòng \"Bắt buộc kiểm tra: <lệnh>\" thì chạy đúng lệnh đó."
+else
+  CHECK_INFO="Kiểm tra: ĐẦY ĐỦ. Chạy test, lint, build liên quan, sửa tới khi pass. Lệnh test: ${TEST_CMD:-tự tìm trong repo}"
+fi
+
 INFO="Task $KEY: $NAME
 Dự án: $PROJECT ($REPO_DIR)
 Task ID: $KEY
@@ -112,13 +120,13 @@ Thư mục làm việc: $WT (git worktree, nhánh $BRANCH)
 ${EPIC:+Nhánh epic: $EPIC (trên máy). Khi bạn chạy ahq finish, nhánh task được tự ghép vào epic.
 }Vùng code của task: ${AREA:-không chỉ định, giữ thay đổi gọn trong phạm vi task}
 Mức tự chủ: $AUTONOMY
-Lệnh test: ${TEST_CMD:-tự tìm trong repo}
+$CHECK_INFO
 Planner cần nhắn khi hỏi: planner-$PLANNER${SIB_INFO:+
 Repo khác cùng nhóm $PLANNER (CHỈ ĐỌC để đối chiếu API, dữ liệu; không sửa, task của repo đó do worker khác làm):$SIB_INFO}"
 
 # Model "codex" hoặc "codex/<model>": chạy Codex CLI thay cho Claude ("codex" dùng model trong config Codex). Ghi lại runner để lần chạy tiếp gọi đúng lệnh resume;
 # task đổi giữa Claude và Codex thì chạy mới (phiên cũ của bên kia không dùng được).
-RUNNER=claude; CODEX_MODEL=""
+RUNNER=claude; CODEX_MODEL=""; LIMIT_MSG=""
 case "$MODEL" in codex) RUNNER=codex ;; codex/*) RUNNER=codex; CODEX_MODEL="${MODEL#codex/}" ;; esac
 PREV_RUNNER=$(cat "$HQ/state/$KEY.runner" 2>/dev/null || echo claude)
 echo "$RUNNER" > "$HQ/state/$KEY.runner"
@@ -212,7 +220,7 @@ if [ "$RUNNER" = codex ]; then
   [ -n "$CODEX_MODEL" ] && CODEX_CFG+=(-m "$CODEX_MODEL")
   CODEX_RULES="Bạn là worker Codex của agent-hq, chạy trong sandbox: không ghi được thư mục .git.
 - KHÔNG chạy git add, commit, merge, rebase, stash, checkout hay push: sẽ lỗi. Hệ thống tự commit khi bạn xong.
-- Làm xong (đã sửa file, chạy test pass) thì chạy: ahq finish \$AHQ_TASK_ID \"<tóm tắt>\". Bỏ qua bước commit trong quy trình.
+- Làm xong (đã sửa file, kiểm tra theo dòng Kiểm tra) thì chạy: ahq finish \$AHQ_TASK_ID \"<tóm tắt>\". Bỏ qua bước commit trong quy trình.
 - Cần hỏi thì chạy ahq ask rồi kết thúc; hệ thống tự báo planner (bạn không có SendMessage).
 - Không tạo PR."
   # Ghép epic bị conflict: chỉ dẫn trong phản hồi bảo rebase, nhưng Codex không ghi được .git. Script merge
@@ -222,13 +230,13 @@ if [ "$RUNNER" = codex ]; then
     if git merge -q --no-edit "$EPIC" >>"$LOGT" 2>&1; then
       say "Đã merge $EPIC mới nhất vào nhánh task (không conflict)"
       CODEX_RULES="$CODEX_RULES
-- Hệ thống đã merge $EPIC mới nhất vào nhánh task, không conflict. Bỏ qua chỉ dẫn rebase: chạy lại test rồi ahq finish."
+- Hệ thống đã merge $EPIC mới nhất vào nhánh task, không conflict. Bỏ qua chỉ dẫn rebase: kiểm tra lại theo dòng Kiểm tra rồi ahq finish."
     else
       CONFLICTS=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
       say "Merge $EPIC có conflict: $CONFLICTS"
       CODEX_RULES="$CODEX_RULES
 - Hệ thống đang merge $EPIC mới nhất vào nhánh task và bị conflict ở: $CONFLICTS
-  Bỏ qua chỉ dẫn rebase: sửa các file đó cho hết dấu <<<<<<< ======= >>>>>>>, giữ đúng ý cả hai bên, chạy test, rồi ahq finish."
+  Bỏ qua chỉ dẫn rebase: sửa các file đó cho hết dấu <<<<<<< ======= >>>>>>>, giữ đúng ý cả hai bên, kiểm tra theo dòng Kiểm tra, rồi ahq finish."
     fi
   fi
   # Prompt đưa qua stdin ("-"): quy trình bắt đầu bằng "---" sẽ bị hiểu nhầm là cờ nếu để làm tham số
@@ -316,6 +324,14 @@ else
   RESULT=$(tail -n +"$((LOGJ_START + 1))" "$LOGJ" | jq -R -c 'fromjson? | select(.type == "result")' | tail -n1)
   SUBTYPE=$(printf '%s' "$RESULT" | jq -r '.subtype // "unknown"' 2>/dev/null)
   RUN_COST=$(printf '%s' "$RESULT" | jq -r '.total_cost_usd // 0' 2>/dev/null)
+  # total_cost_usd là chi phí cộng dồn của cả phiên: chạy tiếp (resume) thì chỉ ghi phần tăng thêm so với lần trước cùng phiên
+  RUN_SID=$(printf '%s' "$RESULT" | jq -r '.session_id // empty' 2>/dev/null)
+  if [ -n "$RUN_SID" ] && [ "$LOGJ_START" -gt 0 ]; then
+    PREV_COST=$(head -n "$LOGJ_START" "$LOGJ" | jq -R -r --arg s "$RUN_SID" 'fromjson? | select(.type == "result" and .session_id == $s) | .total_cost_usd // 0' | tail -n1)
+    [ -n "$PREV_COST" ] && RUN_COST=$(jq -n --argjson c "${RUN_COST:-0}" --argjson p "$PREV_COST" '[$c - $p, 0] | max')
+  fi
+  # Hết giới hạn sử dụng (429 "You've hit your ... limit · resets ..."): tạm dừng worker Claude tới lúc reset
+  LIMIT_MSG=$(printf '%s' "$RESULT" | jq -r 'select(.api_error_status == 429 or ((.result // "") | test("hit your .*limit"; "i"))) | .result // "limit"' 2>/dev/null)
   RUN_TURNS=$(printf '%s' "$RESULT" | jq -r '.num_turns // 0' 2>/dev/null)
   # Model thật mà alias (sonnet, opus...) trỏ tới, lấy từ sự kiện init; đổi thì gửi bảng alias mới lên board
   RUN_MODEL=$(tail -n +"$((LOGJ_START + 1))" "$LOGJ" | jq -R -r 'fromjson? | select(.type == "system" and .subtype == "init") | .model // empty' | tail -n1)
@@ -334,6 +350,16 @@ if [ "$STATUS" = "Review" ]; then
   # Dev xong: ghép vào epic trên máy ngay (conflict thì trả về worker rebase)
   merge_into_epic "$ID" 2>&1 | tee -a "$LOGT"
   STATUS=$(get_task "$ID" | prop status)
+elif [ "$STATUS" = "In progress" ] && [ -n "$LIMIT_MSG" ]; then
+  # Không hỏi planner: task về Resume, dispatcher chờ tới lúc reset rồi chạy tiếp (cùng phiên, đủ ngữ cảnh)
+  UNTIL=$(limit_reset_epoch "$LIMIT_MSG")
+  [ -f "$HQ/state/claude-limit" ] && [ "$(head -n1 "$HQ/state/claude-limit")" -ge "$UNTIL" ] 2>/dev/null || {
+    printf '%s\n%s\n' "$UNTIL" "$LIMIT_MSG" > "$HQ/state/claude-limit"
+    notify "⏸️ Worker Claude hết giới hạn sử dụng ($LIMIT_MSG). Tạm dừng worker Claude tới $(date -r "$UNTIL" '+%H:%M %d/%m'), task đang dở sẽ tự chạy tiếp."
+  }
+  update_task "$ID" "$(kv answer "Lần chạy trước dừng vì hết giới hạn sử dụng. Làm tiếp task từ chỗ đang dở.")" "$(kv status Resume)" >/dev/null
+  STATUS="Resume"
+  say "Hết giới hạn sử dụng: task về Resume, worker Claude tạm dừng tới $(date -r "$UNTIL" '+%H:%M %d/%m')"
 elif [ "$STATUS" = "In progress" ]; then
   if [ "$SUBTYPE" = "error_max_turns" ]; then
     ahq ask "$ID" "Worker hết số lượt ($WORKER_MAX_TURNS) trước khi xong. Cần chia nhỏ task hoặc cho chạy tiếp." >/dev/null
