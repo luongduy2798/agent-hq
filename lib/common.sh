@@ -12,6 +12,8 @@ else
   exit 1
 fi
 export PATH="$HQ/bin:$PATH"
+# PATH gốc (trước khi thêm Node của dự án), giữ qua các tiến trình con để load_project đổi dự án không cộng dồn
+export AHQ_BASE_PATH="${AHQ_BASE_PATH:-$PATH}"
 
 mkdir -p "$HQ/logs" "$HQ/state" "$HQ/worktrees"
 
@@ -32,6 +34,21 @@ load_project() {
   BASE_BRANCH=$(printf '%s' "$line" | cut -d'|' -f3)
   BASE_BRANCH="${BASE_BRANCH:-main}"
   TEST_CMD=$(printf '%s' "$line" | cut -d'|' -f4-)
+  # Node đúng bản repo yêu cầu (.nvmrc / .node-version, lấy từ nvm) cho mọi lệnh chạy trong repo: test của worker,
+  # hook git (husky pre-push khi ahq pr). Không có thì dùng Node mặc định trong PATH (thường là Homebrew).
+  local nb; nb=$(repo_node_bin "$REPO_DIR")
+  export PATH="${nb:+$nb:}$AHQ_BASE_PATH"
+}
+# repo_node_bin THƯ_MỤC: thư mục bin của bản Node trong nvm khớp .nvmrc hoặc .node-version (bản mới nhất cùng tiền tố,
+# vd "22" -> v22.12.0). Trống nếu repo không ghi, ghi kiểu alias (lts/*), hoặc máy chưa cài bản đó.
+repo_node_bin() {
+  local dir="$1" want v best="" root="${NVM_DIR:-$HOME/.nvm}/versions/node"
+  want=$(cat "$dir/.nvmrc" "$dir/.node-version" 2>/dev/null | head -n1 | tr -d ' \r\t' | sed 's/^v//')
+  [[ "$want" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || return 0
+  for v in $(ls "$root" 2>/dev/null | sed 's/^v//' | sort -t. -k1,1n -k2,2n -k3,3n); do
+    case "$v" in "$want"|"$want".*) best="$v" ;; esac
+  done
+  [ -n "$best" ] && [ -x "$root/v$best/bin/node" ] && printf '%s' "$root/v$best/bin"
 }
 
 # ---------- Nhóm dự án (groups.conf: tên nhóm|dự án,dự án): một planner chung cho nhiều repo ----------
