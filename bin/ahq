@@ -463,6 +463,9 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
         ( nohup /bin/bash "$HQ/bin/ahq" _refresh-prs "$p" >/dev/null 2>&1 & ) >/dev/null 2>&1
       fi
       prs=$(cat "$prc" 2>/dev/null); [ -n "$prs" ] || prs='[]'
+      # Trang web của repo trên GitHub (để dựng link PR của epic vào nhánh chính qua PR khác)
+      web=$(git -C "$REPO_DIR" remote get-url origin 2>/dev/null \
+        | sed -E 's#^git@github\.com:#https://github.com/#; s#^ssh://git@github\.com/#https://github.com/#; s#\.git$##')
       printf '%s' "$tasks" | jq -c --arg p "$p" --argjson prs "$prs" '
         [.[] | select(.epic != "")] | group_by(.epic)[] | .[0].epic as $ep
         | ([$prs[] | select(.headRefName == $ep)]
@@ -505,12 +508,15 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
         fi
         trying=false; [ "$(try_get epic)" = "$name" ] && trying=true
         via=$(head -n1 "$HQ/state/epic-$p-$name.merged-via" 2>/dev/null)
-        printf '%s' "$e" | jq -c --arg via "$via" --arg wt "$wt" --argjson ex "$([ -d "$wt" ] && echo true || echo false)" --argjson trying "$trying" \
+        via_url=""; vn=$(printf '%s' "$via" | grep -oE '[0-9]+' | head -n1)
+        [ -n "$vn" ] && case "$web" in https://github.com/*) via_url="$web/pull/$vn" ;; esac
+        printf '%s' "$e" | jq -c --arg via "$via" --arg via_url "$via_url" --arg wt "$wt" --argjson ex "$([ -d "$wt" ] && echo true || echo false)" --argjson trying "$trying" \
           --argjson unpushed "${unpushed:-0}" \
           --argjson lb "$local_branch" --argjson ahead "${ahead:-0}" --arg base "$BASE_BRANCH" --arg cmp "$cmp" --arg ref "$ref" \
           '. + {worktree: (if $ex then $wt else "" end), local: $lb, files: $ahead, base: $base, compare: $cmp, trying: $trying, unpushed: $unpushed,
                 cleaned: ($ref == "" and ($ex | not) and .open == 0),
-                merged_via: (if $via == "" then null else $via end)}'
+                merged_via: (if $via == "" then null else $via end),
+                merged_via_url: (if $via_url == "" then null else $via_url end)}'
       done
     done | jq -s . ;;
 

@@ -506,8 +506,8 @@ function EpicProgress({ e }: { e: EpicInfo }) {
     { label: "Task xong", sub: `${e.done}/${e.total} task`, st: tasksDone ? "done" : "now" },
     { label: "Ghép vào epic", sub: tasksDone ? "đã squash" : "đang ghép", st: tasksDone ? "done" : "todo" },
     {
-      label: e.epic_pr ? `PR #${e.epic_pr.number}` : "Tạo PR",
-      sub: merged ? (e.merged_via && e.files > 0 ? `qua ${e.merged_via}` : "đã xong") : prOpen ? "đang mở, chờ review" : e.epic_pr ? PR_STATE[e.epic_pr.state] ?? "" : "chưa tạo",
+      label: e.merged_via ? e.merged_via : e.epic_pr ? `PR #${e.epic_pr.number}` : "Tạo PR",
+      sub: merged ? (e.merged_via ? "đã merge thay PR epic" : "đã xong") : prOpen ? "đang mở, chờ review" : e.epic_pr ? PR_STATE[e.epic_pr.state] ?? "" : "chưa tạo",
       st: merged ? "done" : tasksDone ? "now" : "todo",
     },
     { label: "Merge", sub: `vào ${e.base}`, st: merged ? "done" : "todo" },
@@ -911,6 +911,19 @@ function EpicsTab({ state }: { state: AppState }) {
             <div className="epic-body">
               <div className="epic-meta">
                 <EpicProgress e={current} />
+                {current.merged_via && (
+                  <p>
+                    Code vào {current.base} qua {current.merged_via}
+                    {current.merged_via_url && (
+                      <>
+                        :{" "}
+                        <a href={current.merged_via_url} target="_blank" rel="noreferrer">
+                          {current.merged_via_url}
+                        </a>
+                      </>
+                    )}
+                  </p>
+                )}
                 {current.epic_pr && (
                   <p>
                     PR #{current.epic_pr.number} · {PR_STATE[current.epic_pr.state] ?? current.epic_pr.state}:{" "}
@@ -956,7 +969,12 @@ function EpicsTab({ state }: { state: AppState }) {
               {current.cleaned ? (
                 <div className="empty">
                   Đã merge vào {current.base}
-                  {current.epic_pr?.state === "MERGED" ? ` (PR #${current.epic_pr.number})` : ""}. Worktree và nhánh epic đã được
+                  {current.merged_via
+                    ? ` qua ${current.merged_via}`
+                    : current.epic_pr?.state === "MERGED"
+                      ? ` (PR #${current.epic_pr.number})`
+                      : ""}
+                  . Worktree và nhánh epic đã được
                   dọn; code nằm trong {current.base}, tổng kết ở file kế hoạch.
                 </div>
               ) : current.files === 0 && current.open === 0 ? (

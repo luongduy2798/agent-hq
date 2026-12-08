@@ -226,6 +226,8 @@ export interface EpicInfo {
   local: boolean;
   /** Code reached the main branch through another PR (ahq epic-merged), e.g. "PR #5". */
   merged_via?: string | null;
+  /** GitHub link of that PR, built from the origin remote. */
+  merged_via_url?: string | null;
   /** Files that differ from the main branch (only what is not merged yet). */
   files: number;
   base: string;
