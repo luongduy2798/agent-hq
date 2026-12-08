@@ -11,9 +11,10 @@ import {
   nativeImage,
   shell,
 } from "electron";
+import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { Action, BoardSummary, Bounds, TaskBrief } from "../shared/types";
-import { readConfig } from "./hq";
+import type { Action, BoardSummary, Bounds, ClaudeUsage, TaskBrief } from "../shared/types";
+import { hqDir, readConfig } from "./hq";
 
 // ---------- Embedded board ----------
 // The board refuses iframes (X-Frame-Options DENY), so it runs in its own view
@@ -155,7 +156,64 @@ let lastSummary: BoardSummary | null = null;
 let seen: Set<string> | null = null;
 let tray: Tray | null = null;
 
+// Usage Claude của cả tài khoản: worker Claude chạy stream-json ghi dòng rate_limit_event vào logs/T-*.jsonl.
+// Chỉ đọc file trên máy, không gọi Claude nên không tốn token. Lấy dòng cuối trong vài log mới nhất.
+function tailText(file: string, bytes: number): string {
+  const size = statSync(file).size;
+  const len = Math.min(size, bytes);
+  const buf = Buffer.alloc(len);
+  const fd = openSync(file, "r");
+  try {
+    readSync(fd, buf, 0, len, size - len);
+  } finally {
+    closeSync(fd);
+  }
+  return buf.toString("utf8");
+}
+
+function readClaudeUsage(): ClaudeUsage | undefined {
+  const hq = hqDir();
+  let usage: ClaudeUsage | undefined;
+  try {
+    const dir = join(hq, "logs");
+    const files = readdirSync(dir)
+      .filter((f) => f.endsWith(".jsonl"))
+      .map((f) => ({ file: join(dir, f), mtime: statSync(join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime)
+      .slice(0, 5);
+    for (const { file, mtime } of files) {
+      const lines = tailText(file, 512 * 1024).split("\n");
+      for (let i = lines.length - 1; i >= 0 && !usage; i--) {
+        if (!lines[i].includes('"rate_limit_event"')) continue;
+        try {
+          const w = JSON.parse(lines[i]).rate_limit_info?.unifiedWindows;
+          if (!w) continue;
+          const win = (x?: { utilization?: number; resetsAt?: number }) =>
+            x && typeof x.utilization === "number" ? { pct: Math.round(x.utilization * 100), resetsAt: x.resetsAt || 0 } : undefined;
+          usage = { fiveHour: win(w.five_hour), sevenDay: win(w.seven_day), at: Math.floor(mtime / 1000) };
+        } catch {
+          // dòng bị cắt ở đầu đoạn đọc
+        }
+      }
+      if (usage) break;
+    }
+  } catch {
+    // chưa có thư mục logs
+  }
+  try {
+    const until = Number(readFileSync(join(hq, "state", "claude-limit"), "utf8").split("\n")[0]);
+    if (until > Date.now() / 1000) usage = { ...(usage || { at: 0 }), limitedUntil: until };
+  } catch {
+    // không bị giới hạn
+  }
+  return usage;
+}
+
 export async function fetchSummary(): Promise<BoardSummary> {
+  return { ...(await fetchBoardSummary()), usage: readClaudeUsage() };
+}
+
+async function fetchBoardSummary(): Promise<BoardSummary> {
   const { AHQ_URL, AHQ_TOKEN } = readConfig();
   if (!AHQ_URL || !AHQ_TOKEN)
     return { ok: false, error: "Chưa đặt AHQ_URL/AHQ_TOKEN", needs: [], failed: [], running: 0, review: 0 };

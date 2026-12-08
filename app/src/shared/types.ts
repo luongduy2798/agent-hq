@@ -178,6 +178,17 @@ export interface BoardSummary {
   failed: { key: string; name: string }[];
   running: number;
   review: number;
+  usage?: ClaudeUsage;
+}
+
+/** Claude quota of the whole account, from the last rate_limit_event in worker logs (times in seconds). */
+export interface ClaudeUsage {
+  fiveHour?: { pct: number; resetsAt: number };
+  sevenDay?: { pct: number; resetsAt: number };
+  /** When the log line was written (0 = no log yet, only the limit file). */
+  at: number;
+  /** Claude workers paused until this time after hitting a limit (state/claude-limit). */
+  limitedUntil?: number;
 }
 
 /** Last dispatcher run as written by dispatcher.sh to state/dispatch.json (times in seconds). */

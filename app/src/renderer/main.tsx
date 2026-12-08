@@ -8,6 +8,7 @@ import {
   type AgentHQApi,
   type AppState,
   type BoardSummary,
+  type ClaudeUsage,
   CONFIG_FIELDS,
   type DispatcherInfo,
   type EpicDiff,
@@ -269,9 +270,53 @@ function DispatcherControl({ onRan }: { onRan?: () => void }) {
   );
 }
 
+const hhmm = (sec: number) => new Date(sec * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+const dayHhmm = (sec: number) => {
+  const d = new Date(sec * 1000);
+  const day = d.getDay() === 0 ? "CN" : `T${d.getDay() + 1}`;
+  return `${day} ${hhmm(sec)}`;
+};
+
+function UsageRow({ label, win, long }: { label: string; win?: { pct: number; resetsAt: number }; long?: boolean }) {
+  if (!win) return null;
+  const reset = win.resetsAt > 0 && win.resetsAt * 1000 <= Date.now();
+  const pct = reset ? 0 : win.pct;
+  const tone = pct >= 90 ? "bad" : pct >= 70 ? "warn" : "ok";
+  return (
+    <div className="usage-row">
+      <span className="usage-label">{label}</span>
+      <span className="usage-bar">
+        <span className={tone} style={{ width: `${Math.min(100, pct)}%` }} />
+      </span>
+      <span className={`usage-pct ${tone === "ok" ? "" : tone}`}>{reset ? "đã reset" : `${pct}%`}</span>
+      {!reset && win.resetsAt > 0 && (
+        <span className="usage-reset">reset {long ? dayHhmm(win.resetsAt) : hhmm(win.resetsAt)}</span>
+      )}
+    </div>
+  );
+}
+
+function UsageBox({ usage }: { usage?: ClaudeUsage }) {
+  if (!usage) return null;
+  return (
+    <div className="usage" title="Quota Claude của cả tài khoản, đọc từ log worker trên máy (không tốn token)">
+      {usage.limitedUntil && <div className="warn">Hết giới hạn, worker Claude tạm dừng tới {hhmm(usage.limitedUntil)}</div>}
+      <UsageRow label="5 giờ" win={usage.fiveHour} />
+      <UsageRow label="7 ngày" win={usage.sevenDay} long />
+      {usage.at > 0 && <div className="usage-at">Quota Claude · cập nhật {hhmm(usage.at)}</div>}
+    </div>
+  );
+}
+
 function SummaryBox({ summary, onOpen }: { summary: BoardSummary | null; onOpen: () => void }) {
   if (!summary) return null;
-  if (!summary.ok) return <div className="summary bad">Board: {summary.error}</div>;
+  if (!summary.ok)
+    return (
+      <div className="summary bad">
+        Board: {summary.error}
+        <UsageBox usage={summary.usage} />
+      </div>
+    );
   return (
     <div className="summary">
       <div className="summary-head">
@@ -286,6 +331,7 @@ function SummaryBox({ summary, onOpen }: { summary: BoardSummary | null; onOpen:
           <b>{t.key}</b> {t.name}
         </button>
       ))}
+      <UsageBox usage={summary.usage} />
     </div>
   );
 }
@@ -500,6 +546,130 @@ function EpicProgress({ e }: { e: EpicInfo }) {
 let epicsCache: EpicInfo[] | null = null;
 const diffCache = new Map<string, EpicDiff>();
 
+// Thứ tự trong nhóm: đang làm, chờ merge PR, dev xong, đã merge
+const EPIC_RANK: Record<string, number> = { run: 0, warn: 1, ok: 2, merged: 3 };
+const loadSet = (key: string) => new Set<string>(JSON.parse(localStorage.getItem(key) || "[]"));
+const saveSet = (key: string, set: Set<string>) => localStorage.setItem(key, JSON.stringify([...set]));
+
+/**
+ * Một dự án trong danh sách bên trái (Epic, Workers): đầu nhóm rõ ràng, bấm để thu gọn,
+ * chỉ hiện `limit` mục đầu kèm nút xem thêm. Trạng thái thu gọn, xem thêm nhớ theo `store` + dự án.
+ */
+function ProjectGroup<T>({
+  project,
+  items,
+  limit,
+  store,
+  keep,
+  subtitle,
+  render,
+}: {
+  project: string;
+  items: T[];
+  limit: number;
+  store: string;
+  /** Mục luôn hiện dù nằm ngoài `limit` (mục đang chọn) */
+  keep: (item: T) => boolean;
+  subtitle: React.ReactNode;
+  render: (item: T) => React.ReactNode;
+}) {
+  const colKey = `ahq-${store}-collapsed`;
+  const expKey = `ahq-${store}-expanded`;
+  const [collapsed, setCollapsed] = useState(() => loadSet(colKey).has(project));
+  const [expanded, setExpanded] = useState(() => loadSet(expKey).has(project));
+  const toggle = (key: string, on: boolean, set: (v: boolean) => void) => {
+    const all = loadSet(key);
+    if (on) all.add(project);
+    else all.delete(project);
+    saveSet(key, all);
+    set(on);
+  };
+  const shown = expanded ? items : items.filter((it, i) => i < limit || keep(it));
+  const hidden = items.length - shown.length;
+  const hue = { "--hue": projectHue(project) } as React.CSSProperties;
+  return (
+    <section className={collapsed ? "epic-group collapsed" : "epic-group"} style={hue}>
+      <button
+        className="epic-group-head"
+        aria-expanded={!collapsed}
+        onClick={() => toggle(colKey, !collapsed, setCollapsed)}
+        title={collapsed ? "Mở nhóm" : "Thu gọn nhóm"}
+      >
+        <svg className="chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M4 2.5 7.5 6 4 9.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <span className="epic-group-title">
+          <span className="epic-group-name" title={project}>
+            {project || "Không rõ dự án"}
+          </span>
+          <span className="epic-group-count">{subtitle}</span>
+        </span>
+      </button>
+      {!collapsed && (
+        <div className="epic-group-body">
+          {shown.map(render)}
+          {(hidden > 0 || (expanded && items.length > limit)) && (
+            <button className="epic-more" onClick={() => toggle(expKey, !expanded, setExpanded)}>
+              {expanded ? "Thu gọn" : `Xem thêm ${hidden}`}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function EpicGroup({
+  project,
+  items,
+  selected,
+  onSelect,
+}: {
+  project: string;
+  items: EpicInfo[];
+  selected: string;
+  onSelect: (id: string) => void;
+}) {
+  const sorted = [...items].sort((a, b) => EPIC_RANK[epicStatus(a).cls] - EPIC_RANK[epicStatus(b).cls]);
+  const active = items.filter((e) => e.open > 0).length;
+  return (
+    <ProjectGroup
+      project={project}
+      items={sorted}
+      limit={3}
+      store="epic"
+      keep={(e) => `${e.project}/${e.epic}` === selected}
+      subtitle={
+        <>
+          {items.length} epic
+          {active > 0 && <span className="epic-group-active"> · {active} đang làm</span>}
+        </>
+      }
+      render={(e) => {
+        const id = `${e.project}/${e.epic}`;
+        const status = epicStatus(e);
+        return (
+          <button key={id} className={id === selected ? "row epic active" : "row epic"} onClick={() => onSelect(id)}>
+            <div className="epic-line">
+              <b>{e.epic.replace(/^epic\//, "")}</b>
+              <span className={`pill ${status.cls}`}>{status.label}</span>
+            </div>
+            <div className="progress">
+              <span style={{ width: `${e.total ? (e.done / e.total) * 100 : 0}%` }} />
+            </div>
+            <div className="muted small">
+              {e.done}/{e.total} task
+              {e.epic_pr ? ` · PR #${e.epic_pr.number} ${PR_STATE[e.epic_pr.state] ?? ""}` : ""}
+              {e.cleaned ? " · đã dọn" : ""}
+              {e.trying && <span className="trying-tag"> · đang thử ở repo chính</span>}
+            </div>
+          </button>
+        );
+      }}
+    />
+  );
+}
+
 function EpicsTab({ state }: { state: AppState }) {
   const [epics, setEpicsState] = useState<EpicInfo[] | null>(epicsCache);
   const setEpics = (list: EpicInfo[]) => {
@@ -668,33 +838,7 @@ function EpicsTab({ state }: { state: AppState }) {
         {error && <div className="notice bad small">{error}</div>}
         {shownEpics?.length === 0 && <div className="empty small">Chưa có epic nào{filter ? ` của ${filterName(filter)}` : ""}.</div>}
         {groupByProject(shownEpics ?? [], (e) => e.project, state.projects.map((p) => p.name)).map(([project, items]) => (
-          <div key={project}>
-            <div className="group-head">
-              <ProjectTag name={project} />
-              <span className="muted small">{items.length} epic</span>
-            </div>
-            {items.map((e) => {
-          const id = `${e.project}/${e.epic}`;
-          const status = epicStatus(e);
-          return (
-            <button key={id} className={id === selected ? "row epic active" : "row epic"} onClick={() => setSelected(id)}>
-              <div className="epic-line">
-                <b>{e.epic.replace(/^epic\//, "")}</b>
-                <span className={`pill ${status.cls}`}>{status.label}</span>
-              </div>
-              <div className="progress">
-                <span style={{ width: `${e.total ? (e.done / e.total) * 100 : 0}%` }} />
-              </div>
-              <div className="muted small">
-                {e.done}/{e.total} task
-                {e.epic_pr ? ` · PR #${e.epic_pr.number} ${PR_STATE[e.epic_pr.state] ?? ""}` : ""}
-                {e.cleaned ? " · đã dọn" : ""}
-                {e.trying && <span className="trying-tag"> · đang thử ở repo chính</span>}
-              </div>
-            </button>
-          );
-            })}
-          </div>
+          <EpicGroup key={project} project={project} items={items} selected={selected} onSelect={setSelected} />
         ))}
       </aside>
       <section className="detail">
@@ -1159,28 +1303,40 @@ function WorkersTab({ state }: { state: AppState }) {
           />
         </div>
         {shown.length === 0 && <div className="empty small">Chưa có worker nào{filter ? ` của ${filterName(filter)}` : ""}.</div>}
-        {groupByProject(shown, (l) => l.task?.project ?? "", projectNames).map(([project, items]) => (
-          <div key={project || "none"}>
-            <div className="group-head">
-              {project ? <ProjectTag name={project} /> : <span className="muted">Không rõ dự án</span>}
-              <span className="muted small">{items.filter((l) => l.running).length} đang chạy · {items.length} log</span>
-            </div>
-            {items.map((l) => (
-          <button key={l.key} className={l.key === selected ? "row worker active" : "row worker"} onClick={() => setSelected(l.key)}>
-            <div className="worker-line">
-              <span className={l.running ? "dot on" : "dot"} />
-              <b>{l.key}</b>
-              <ModelBadge model={l.task?.model} effort={l.task?.effort} runModel={l.task?.run_model} />
-            </div>
-            {l.task && <div className="worker-name">{l.task.name}</div>}
-            <div className="muted small">
-              {l.task ? `${l.task.status} · ` : ""}
-              {new Date(l.modified).toLocaleString("vi-VN")}
-            </div>
-          </button>
-            ))}
-          </div>
-        ))}
+        {groupByProject(shown, (l) => l.task?.project ?? "", projectNames).map(([project, items]) => {
+          const running = items.filter((l) => l.running).length;
+          return (
+            <ProjectGroup
+              key={project || "none"}
+              project={project}
+              // Worker đang chạy lên đầu, còn lại giữ thứ tự mới nhất trước
+              items={[...items].sort((a, b) => Number(b.running) - Number(a.running))}
+              limit={5}
+              store="workers"
+              keep={(l) => l.key === selected}
+              subtitle={
+                <>
+                  {items.length} log
+                  {running > 0 && <span className="epic-group-active"> · {running} đang chạy</span>}
+                </>
+              }
+              render={(l) => (
+                <button key={l.key} className={l.key === selected ? "row worker active" : "row worker"} onClick={() => setSelected(l.key)}>
+                  <div className="worker-line">
+                    <span className={l.running ? "dot on" : "dot"} />
+                    <b>{l.key}</b>
+                    <ModelBadge model={l.task?.model} effort={l.task?.effort} runModel={l.task?.run_model} />
+                  </div>
+                  {l.task && <div className="worker-name">{l.task.name}</div>}
+                  <div className="muted small">
+                    {l.task ? `${l.task.status} · ` : ""}
+                    {new Date(l.modified).toLocaleString("vi-VN")}
+                  </div>
+                </button>
+              )}
+            />
+          );
+        })}
       </aside>
       <section className="detail">
         {selected ? (
