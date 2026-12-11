@@ -271,6 +271,11 @@ function DispatcherControl({ onRan }: { onRan?: () => void }) {
 }
 
 const hhmm = (sec: number) => new Date(sec * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+const sameDay = (sec: number) => new Date(sec * 1000).toDateString() === new Date().toDateString();
+const dayMonthHhmm = (sec: number) => {
+  const d = new Date(sec * 1000);
+  return `${hhmm(sec)} ${d.getDate()}/${d.getMonth() + 1}`;
+};
 const dayHhmm = (sec: number) => {
   const d = new Date(sec * 1000);
   const day = d.getDay() === 0 ? "CN" : `T${d.getDay() + 1}`;
@@ -303,7 +308,7 @@ function UsageBox({ usage }: { usage?: ClaudeUsage }) {
       {usage.limitedUntil && <div className="warn">Hết giới hạn, worker Claude tạm dừng tới {hhmm(usage.limitedUntil)}</div>}
       <UsageRow label="5 giờ" win={usage.fiveHour} />
       <UsageRow label="7 ngày" win={usage.sevenDay} long />
-      {usage.at > 0 && <div className="usage-at">Quota Claude · cập nhật {hhmm(usage.at)}</div>}
+      {usage.at > 0 && <div className="usage-at">Quota Claude · cập nhật {sameDay(usage.at) ? hhmm(usage.at) : dayMonthHhmm(usage.at)}</div>}
     </div>
   );
 }

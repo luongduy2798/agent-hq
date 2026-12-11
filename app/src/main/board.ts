@@ -14,7 +14,8 @@ import {
 import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Action, BoardSummary, Bounds, ClaudeUsage, TaskBrief } from "../shared/types";
-import { hqDir, readConfig } from "./hq";
+import { spawn } from "node:child_process";
+import { childEnv, hqDir, readConfig } from "./hq";
 
 // ---------- Embedded board ----------
 // The board refuses iframes (X-Frame-Options DENY), so it runs in its own view
@@ -171,10 +172,44 @@ function tailText(file: string, bytes: number): string {
   return buf.toString("utf8");
 }
 
+let usageAsked = 0;
+function refreshUsage(hq: string) {
+  if (Date.now() - usageAsked < 5 * 60 * 1000) return;
+  usageAsked = Date.now();
+  try {
+    spawn("/bin/bash", [join(hq, "bin/ahq"), "usage", "--refresh"], {
+      cwd: hq,
+      env: childEnv(),
+      detached: true,
+      stdio: "ignore",
+    }).unref();
+  } catch {
+    // thử lại ở lượt sau
+  }
+}
+
 function readClaudeUsage(): ClaudeUsage | undefined {
   const hq = hqDir();
   let usage: ClaudeUsage | undefined;
+  type Win = { utilization?: number; resetsAt?: number };
+  const win = (x?: Win) =>
+    x && typeof x.utilization === "number" ? { pct: Math.round(x.utilization * 100), resetsAt: x.resetsAt || 0 } : undefined;
+  const fromWindows = (w: { five_hour?: Win; seven_day?: Win }, at: number): ClaudeUsage => ({
+    fiveHour: win(w.five_hour),
+    sevenDay: win(w.seven_day),
+    at,
+  });
+  // worker-run ghi quota của lần chạy Claude gần nhất ở đây (log thô bị xóa khi dọn epic)
   try {
+    const saved = JSON.parse(readFileSync(join(hq, "state", "claude-usage.json"), "utf8"));
+    if (saved?.windows && saved.at) usage = fromWindows(saved.windows, saved.at);
+  } catch {
+    // chưa có worker Claude nào chạy từ bản này
+  }
+  // Chưa có hoặc cũ hơn 15 phút (không có worker Claude nào chạy): hỏi lại ở nền, lần làm mới sau sẽ thấy số mới
+  if (!usage || Date.now() / 1000 - usage.at > 15 * 60) refreshUsage(hq);
+  // Dự phòng khi chưa có file trên: log thô còn sót lại
+  if (!usage) try {
     const dir = join(hq, "logs");
     const files = readdirSync(dir)
       .filter((f) => f.endsWith(".jsonl"))
@@ -188,9 +223,7 @@ function readClaudeUsage(): ClaudeUsage | undefined {
         try {
           const w = JSON.parse(lines[i]).rate_limit_info?.unifiedWindows;
           if (!w) continue;
-          const win = (x?: { utilization?: number; resetsAt?: number }) =>
-            x && typeof x.utilization === "number" ? { pct: Math.round(x.utilization * 100), resetsAt: x.resetsAt || 0 } : undefined;
-          usage = { fiveHour: win(w.five_hour), sevenDay: win(w.seven_day), at: Math.floor(mtime / 1000) };
+          usage = fromWindows(w, Math.floor(mtime / 1000));
         } catch {
           // dòng bị cắt ở đầu đoạn đọc
         }

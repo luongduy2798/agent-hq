@@ -378,6 +378,12 @@ else
   # Model thật mà alias (sonnet, opus...) trỏ tới, lấy từ sự kiện init; đổi thì gửi bảng alias mới lên board
   RUN_MODEL=$(tail -n +"$((LOGJ_START + 1))" "$LOGJ" | jq -R -r 'fromjson? | select(.type == "system" and .subtype == "init") | .model // empty' | tail -n1)
   say "Model thật: ${RUN_MODEL:-không rõ}, suy luận $CEFF"
+  # Quota Claude (5 giờ, 7 ngày) cho app: lưu riêng vì log thô bị xóa khi dọn epic
+  USAGE_WIN=$(tail -n +"$((LOGJ_START + 1))" "$LOGJ" | jq -R -c 'fromjson? | select(.type == "rate_limit_event") | .rate_limit_info.unifiedWindows // empty' | tail -n1)
+  if [ -n "$USAGE_WIN" ]; then
+    jq -nc --argjson w "$USAGE_WIN" --arg at "$(date +%s)" '{at: ($at|tonumber), windows: $w}' > "$HQ/state/claude-usage.json.$$" \
+      && mv "$HQ/state/claude-usage.json.$$" "$HQ/state/claude-usage.json"
+  fi
   if remember_claude_model "$MODEL" "$RUN_MODEL"; then
     ( nohup "$HQ/bin/ahq" models --sync >/dev/null 2>>"$HQ/logs/agent-hq.log" & ) >/dev/null 2>&1
   fi

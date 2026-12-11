@@ -47,6 +47,7 @@ ahq remove-project NAME [--delete-tasks] [--skip-board]
                                        Không đụng thư mục repo và nhánh trên GitHub.
 ahq provider [claude|codex]            Xem/đổi công tắc worker chạy bằng Claude hay Codex (WORKER_PROVIDER). Bật codex:
                                        task haiku/sonnet/opus chạy bằng gpt luna/sol/astra mới nhất (luna, sol: suy luận +1 nấc)
+ahq usage [--refresh]                   Quota Claude (5 giờ, 7 ngày) dạng JSON; cũ hơn 15 phút thì hỏi lại bằng một lượt haiku ngắn
 ahq models [--refresh] [--sync]         JSON model trên máy: danh sách Codex (codex debug models, lưu tạm 6 giờ),
                                        kèm mô tả (desc) và mức suy luận từng model, model mặc định của Codex, và alias
                                        Claude -> model thật (haiku/sonnet/opus -> claude-...-x-y).
@@ -807,6 +808,23 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
     echo "Chạy hoặc load lại app/extension để thấy code mới. Có task mới ghép vào epic thì chạy lại lệnh này để cập nhật."
     echo "Xong thì về $prev: ahq try --back --project $PROJECT"
     ;;
+
+  usage) # quota Claude (5 giờ, 7 ngày) ở state/claude-usage.json. Worker Claude ghi sau mỗi lần chạy;
+    # --refresh hoặc bản lưu cũ hơn 15 phút thì hỏi lại bằng một lượt haiku rất ngắn (app gọi ở nền).
+    f="$HQ/state/claude-usage.json"; lock="$HQ/state/claude-usage.lock"
+    if [ "${1:-}" = "--refresh" ] || [ -z "$(find "$f" -mmin -15 2>/dev/null)" ]; then
+      find "$HQ/state" -maxdepth 1 -name claude-usage.lock -mmin +2 -exec rmdir {} \; 2>/dev/null
+      if mkdir "$lock" 2>/dev/null; then
+        w=$(cd "$HQ/state" && claude -p "x" --model haiku --strict-mcp-config --tools "" --max-turns 1 \
+              --no-session-persistence --output-format stream-json --verbose 2>/dev/null \
+            | jq -R -c 'fromjson? | select(.type == "rate_limit_event") | .rate_limit_info.unifiedWindows // empty' | tail -n1)
+        if [ -n "$w" ]; then
+          jq -nc --argjson w "$w" --arg at "$(date +%s)" '{at: ($at|tonumber), windows: $w}' > "$f.$$" && mv "$f.$$" "$f"
+        fi
+        rmdir "$lock" 2>/dev/null
+      fi
+    fi
+    cat "$f" 2>/dev/null || die "Chưa lấy được quota Claude" ;;
 
   _refresh-prs) # nội bộ: ahq epics gọi ở nền
     load_project "$1"; refresh_prs ;;
