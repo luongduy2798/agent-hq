@@ -713,10 +713,13 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
     for i in $(printf '%s' "$tasks" | jq -r --arg u "$url" "$mine | .[] | select(.pr != \$u) | .id"); do
       update_task "$i" "$(kv pr "$url")" || true
     done
+    # Làm mới danh sách PR đang lưu ngay (app đọc từ đây), không chờ lượt làm mới nền mỗi phút,
+    # để tab Epic hiện PR vừa tạo thay vì "chưa có PR"
+    rmdir "$HQ/state/prs-$PROJECT.lock" 2>/dev/null; refresh_prs
     if [ -n "$name" ]; then
       [ -n "$conflict" ] && echo "Lưu ý: $head conflict với $BASE_BRANCH. Tab Epic > Sửa (hoặc ahq epic-fix $name) tạo task giải conflict trong epic."
       # GitHub tính khả năng merge sau vài giây: kiểm tra lại ở nền để tab Epic có trạng thái mới
-      ( nohup /bin/bash -c 'sleep 20; "$1" epic-check "$2" --project "$3"' _ "$HQ/bin/ahq" "$name" "$PROJECT" >/dev/null 2>&1 & ) >/dev/null 2>&1
+      ( nohup /bin/bash -c 'sleep 20; "$1" _refresh-prs "$3"; "$1" epic-check "$2" --project "$3"' _ "$HQ/bin/ahq" "$name" "$PROJECT" >/dev/null 2>&1 & ) >/dev/null 2>&1
     fi ;;
 
   cleanup)
