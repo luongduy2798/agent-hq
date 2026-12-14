@@ -254,10 +254,14 @@ prep_node_modules() {
   stamp="$wt/node_modules/.ahq-lock"
   [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$hash" ] && return 0
   echo "Thư viện của epic khác repo chính ($lock): cài node_modules trong $wt, lần đầu sẽ lâu hơn"
+  # .npmrc của repo (registry riêng kèm quyền truy cập) thường bị gitignore nên worktree không có:
+  # dùng thẳng file của repo chính làm cấu hình npm, không chép file chứa quyền truy cập sang worktree
+  local rc=""
+  [ -f "$REPO_DIR/.npmrc" ] && [ ! -f "$wt/.npmrc" ] && rc="$REPO_DIR/.npmrc"
   case "$lock" in
-    package-lock.json) (cd "$wt" && npm ci --no-audit --no-fund) ;;
-    yarn.lock)         (cd "$wt" && yarn install --frozen-lockfile) ;;
-    pnpm-lock.yaml)    (cd "$wt" && pnpm install --frozen-lockfile) ;;
+    package-lock.json) (cd "$wt" && ${rc:+env "npm_config_userconfig=$rc"} npm ci --no-audit --no-fund) ;;
+    yarn.lock)         (cd "$wt" && ${rc:+env "npm_config_userconfig=$rc"} yarn install --frozen-lockfile) ;;
+    pnpm-lock.yaml)    (cd "$wt" && ${rc:+env "npm_config_userconfig=$rc"} pnpm install --frozen-lockfile) ;;
   esac >&2 || { echo "Cài node_modules trong $wt thất bại" >&2; return 1; }
   printf '%s' "$hash" > "$stamp"
 }

@@ -13,7 +13,13 @@
       "Bash(git rebase --continue*)",
       "Bash(git rebase --abort*)",
       "Bash(git merge epic/*)",
-      "Bash(git merge --continue*)"
+      "Bash(git merge --continue*)",
+      "Bash(npm install --package-lock-only *)",
+      "Bash(npm i --package-lock-only *)",
+      "Bash(npm uninstall --package-lock-only *)",
+      "Bash(npm update --package-lock-only *)",
+      "Bash(pnpm add --lockfile-only *)",
+      "Bash(pnpm remove --lockfile-only *)"
     ],
     "deny": [
       "Bash(__HQ__/bin/ahq add*)",
@@ -56,20 +62,22 @@
       "Bash(git reset --hard*)",
       "Bash(git switch epic/*)",
       "Bash(git worktree *)",
-      "Bash(npm install*)",
-      "Bash(npm i)",
-      "Bash(npm i *)",
-      "Bash(npm ci*)",
-      "Bash(npm add*)",
-      "Bash(yarn add*)",
-      "Bash(yarn install*)",
-      "Bash(pnpm add*)",
-      "Bash(pnpm install*)",
-      "Bash(pnpm i)",
-      "Bash(pnpm i *)",
       "Bash(git commit --no-verify*)",
       "Bash(git commit -n *)"
     ]
   },
-  "crossSessionInbound": "accept"
+  "crossSessionInbound": "accept",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 __HQ__/lib/worker-bash-guard.py"
+          }
+        ]
+      }
+    ]
+  }
 }

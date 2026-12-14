@@ -110,7 +110,7 @@ cd "$WT" || fail_task "Không vào được $WT"
 NM_INFO=""
 if prep_node_modules "$WT" >>"$LOGT" 2>&1; then
   if [ -L "$WT/node_modules" ]; then
-    NM_INFO="node_modules trong worktree là liên kết CHỈ ĐỌC tới node_modules của repo chính: dùng để chạy lint, test, build. KHÔNG chạy npm/yarn/pnpm install, ci hay add (sẽ ghi đè vào repo chính). Cần thêm thư viện thì dừng lại và hỏi (ahq ask)."
+    NM_INFO="node_modules trong worktree là liên kết CHỈ ĐỌC tới node_modules của repo chính: dùng để chạy lint, test, build. KHÔNG chạy npm/yarn/pnpm install, ci, add hay uninstall (sẽ ghi đè vào repo chính; hệ thống chặn). Thêm, gỡ, nâng gói thì chỉ sửa package.json và file lock: npm install --package-lock-only <gói> (gỡ: npm uninstall --package-lock-only <gói>; pnpm: --lockfile-only). Gói mới chưa có trong node_modules nên lint/test/build cần nó chưa chạy được: ghi rõ trong tóm tắt. Thư viện ngoài kế hoạch thì vẫn hỏi trước (ahq ask)."
   elif [ -d "$WT/node_modules" ]; then
     NM_INFO="node_modules đã được hệ thống cài sẵn trong worktree theo lockfile của nhánh. Không cần cài lại."
   fi
