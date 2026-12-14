@@ -113,6 +113,17 @@ function App() {
   const [tab, setTab] = useState<Tab>("board");
   const [state, setState] = useState<AppState | null>(null);
   const [summary, setSummary] = useState<BoardSummary | null>(null);
+  // Danh sách epic cho ô tóm tắt (epic chưa merge); dùng chung bản lưu với tab Epic
+  const [epics, setEpics] = useState<EpicInfo[] | null>(epicsCache);
+  useInterval(() => {
+    api
+      .epics()
+      .then((list) => {
+        epicsCache = list;
+        setEpics(list);
+      })
+      .catch(() => {});
+  }, 60000);
 
   useEffect(() => {
     api.getState().then(setState);
@@ -160,7 +171,11 @@ function App() {
           </button>
         ))}
         <div className="spacer" />
-        <SummaryBox summary={summary} onOpen={() => setTab("board")} />
+        <SummaryBox
+          summary={summary}
+          epics={epics}
+          groups={activeGroups(state.groups, state.projects.map((p) => p.name))}
+          onOpen={() => setTab("board")} onEpics={() => setTab("epics")} />
       </nav>
       <main className="content">
         {tab === "board" && <BoardTab state={state} />}
@@ -313,7 +328,74 @@ function UsageBox({ usage }: { usage?: ClaudeUsage }) {
   );
 }
 
-function SummaryBox({ summary, onOpen }: { summary: BoardSummary | null; onOpen: () => void }) {
+/**
+ * Epic chưa vào nhánh chính, chia theo nhóm dự án (hoặc dự án lẻ) và theo việc đang chờ
+ * (đang làm, PR lỗi, chờ merge, chưa có PR). Bấm một dòng để mở tab Epic đã lọc đúng nhóm, dự án đó.
+ */
+function UnmergedEpics({ epics, groups, onOpen }: { epics: EpicInfo[] | null; groups: Group[]; onOpen: () => void }) {
+  const list = (epics || []).filter((e) => !e.cleaned && !epicMerged(e));
+  if (!list.length) return null;
+  const buckets = new Map<string, { name: string; items: EpicInfo[] }>();
+  for (const e of list) {
+    const g = groups.find((x) => x.projects.includes(e.project));
+    const filter = g ? GROUP_PREFIX + g.name : e.project;
+    const b = buckets.get(filter) || { name: g ? g.name : e.project, items: [] };
+    b.items.push(e);
+    buckets.set(filter, b);
+  }
+  const open = (filter: string) => {
+    localStorage.setItem("ahq-epic-project", filter);
+    window.dispatchEvent(new Event("ahq-epic-filter"));
+    onOpen();
+  };
+  return (
+    <div className="summary-epics">
+      <div>{list.length} epic chưa merge</div>
+      {[...buckets].map(([filter, b]) => {
+        const count = (phases: EpicPhase[]) => b.items.filter((e) => phases.includes(epicPhase(e))).length;
+        const parts: [number, string, string][] = [
+          [count(["working", "fixing"]), "đang làm", ""],
+          [count(["push", "conflict", "checks"]), "PR lỗi", "bad"],
+          [count(["ready", "pending"]), "chờ merge", "ok"],
+          [count(["nopr"]), "chưa có PR", "warn"],
+        ];
+        return (
+          <button
+            key={filter}
+            className="summary-epics-row"
+            onClick={() => open(filter)}
+            title={b.items.map((e) => `${e.project} · ${e.epic.replace(/^epic\//, "")}: ${epicStatus(e).label}`).join("\n")}
+          >
+            <span className="summary-epics-name">{b.name}</span>
+            <span className="summary-epics-sub">
+              {parts
+                .filter(([n]) => n > 0)
+                .map(([n, label, cls]) => (
+                  <span key={label} className={cls}>
+                    {n} {label}
+                  </span>
+                ))}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function SummaryBox({
+  summary,
+  epics,
+  groups,
+  onOpen,
+  onEpics,
+}: {
+  summary: BoardSummary | null;
+  epics: EpicInfo[] | null;
+  groups: Group[];
+  onOpen: () => void;
+  onEpics: () => void;
+}) {
   if (!summary) return null;
   if (!summary.ok)
     return (
@@ -330,6 +412,7 @@ function SummaryBox({ summary, onOpen }: { summary: BoardSummary | null; onOpen:
       </div>
       <div>{summary.running} đang chạy</div>
       <div>{summary.review} chờ review</div>
+      <UnmergedEpics epics={epics} groups={groups} onOpen={onEpics} />
       {summary.failed.length > 0 && <div className="warn">{summary.failed.length} lỗi</div>}
       {summary.needs.map((t) => (
         <button key={t.key} className="question" onClick={onOpen} title={t.question}>
@@ -698,9 +781,13 @@ const EPIC_RANK: Record<string, number> = { run: 0, bad: 1, warn: 2, ok: 3, clos
 const loadSet = (key: string) => new Set<string>(JSON.parse(localStorage.getItem(key) || "[]"));
 const saveSet = (key: string, set: Set<string>) => localStorage.setItem(key, JSON.stringify([...set]));
 
+const MORE_STEP = 10;
+
 /**
- * Một dự án trong danh sách bên trái (Epic, Workers): đầu nhóm rõ ràng, bấm để thu gọn,
- * chỉ hiện `limit` mục đầu kèm nút xem thêm. Trạng thái thu gọn, xem thêm nhớ theo `store` + dự án.
+ * Một dự án trong danh sách bên trái (Epic, Workers): đầu nhóm dính trên cùng khi cuộn, bấm để thu gọn nhóm.
+ * Chỉ hiện `limit` mục đầu (cộng các mục `keep`); "Xem thêm" mở thêm từng đợt MORE_STEP mục, và khi đã mở thêm
+ * thì đầu nhóm có nút "Thu gọn" luôn trong tầm tay, không phải cuộn xuống cuối danh sách.
+ * `section`: tên phần của mục (vd "Đã merge"); khi đổi phần thì chèn một dòng tiêu đề kèm số mục của phần đó.
  */
 function ProjectGroup<T>({
   project,
@@ -708,6 +795,7 @@ function ProjectGroup<T>({
   limit,
   store,
   keep,
+  section,
   subtitle,
   render,
 }: {
@@ -715,50 +803,85 @@ function ProjectGroup<T>({
   items: T[];
   limit: number;
   store: string;
-  /** Mục luôn hiện dù nằm ngoài `limit` (mục đang chọn) */
+  /** Mục luôn hiện dù nằm ngoài `limit` (mục đang chọn, epic chưa merge) */
   keep: (item: T) => boolean;
+  section?: (item: T) => string;
   subtitle: React.ReactNode;
   render: (item: T) => React.ReactNode;
 }) {
   const colKey = `ahq-${store}-collapsed`;
-  const expKey = `ahq-${store}-expanded`;
   const [collapsed, setCollapsed] = useState(() => loadSet(colKey).has(project));
-  const [expanded, setExpanded] = useState(() => loadSet(expKey).has(project));
-  const toggle = (key: string, on: boolean, set: (v: boolean) => void) => {
-    const all = loadSet(key);
-    if (on) all.add(project);
-    else all.delete(project);
-    saveSet(key, all);
-    set(on);
+  const [extra, setExtra] = useState(0);
+  const ref = useRef<HTMLElement>(null);
+  const toggleGroup = () => {
+    const all = loadSet(colKey);
+    if (collapsed) all.delete(project);
+    else all.add(project);
+    saveSet(colKey, all);
+    setCollapsed(!collapsed);
   };
-  const shown = expanded ? items : items.filter((it, i) => i < limit || keep(it));
-  const hidden = items.length - shown.length;
+  const less = () => {
+    setExtra(0);
+    // Về lại đầu nhóm sau khi danh sách ngắn lại
+    requestAnimationFrame(() => ref.current?.scrollIntoView({ block: "nearest" }));
+  };
+  const base = new Set(items.filter((it, i) => i < limit || keep(it)));
+  const rest = items.filter((it) => !base.has(it));
+  const more = new Set(rest.slice(0, extra));
+  const shown = items.filter((it) => base.has(it) || more.has(it));
+  const hidden = rest.length - more.size;
+  const sectionCount = (name: string) => items.filter((it) => section?.(it) === name).length;
   const hue = { "--hue": projectHue(project) } as React.CSSProperties;
   return (
-    <section className={collapsed ? "epic-group collapsed" : "epic-group"} style={hue}>
-      <button
-        className="epic-group-head"
-        aria-expanded={!collapsed}
-        onClick={() => toggle(colKey, !collapsed, setCollapsed)}
-        title={collapsed ? "Mở nhóm" : "Thu gọn nhóm"}
-      >
-        <svg className="chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M4 2.5 7.5 6 4 9.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <span className="epic-group-title">
-          <span className="epic-group-name" title={project}>
-            {project || "Không rõ dự án"}
+    <section ref={ref} className={collapsed ? "epic-group collapsed" : "epic-group"} style={hue}>
+      <div className="epic-group-bar">
+        <button className="epic-group-head" aria-expanded={!collapsed} onClick={toggleGroup} title={collapsed ? "Mở nhóm" : "Thu gọn nhóm"}>
+          <svg className="chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M4 2.5 7.5 6 4 9.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span className="epic-group-title">
+            <span className="epic-group-name" title={project}>
+              {project || "Không rõ dự án"}
+            </span>
+            <span className="epic-group-count">{subtitle}</span>
           </span>
-          <span className="epic-group-count">{subtitle}</span>
-        </span>
-      </button>
+        </button>
+        {!collapsed && more.size > 0 && (
+          <button className="epic-group-less" onClick={less} title={`Ẩn ${more.size} mục vừa mở thêm`}>
+            Thu gọn
+          </button>
+        )}
+      </div>
       {!collapsed && (
         <div className="epic-group-body">
-          {shown.map(render)}
-          {(hidden > 0 || (expanded && items.length > limit)) && (
-            <button className="epic-more" onClick={() => toggle(expKey, !expanded, setExpanded)}>
-              {expanded ? "Thu gọn" : `Xem thêm ${hidden}`}
-            </button>
+          {shown.map((it, i) => {
+            const sec = section?.(it) || "";
+            const head = sec && sec !== (i > 0 ? section?.(shown[i - 1]) || "" : "");
+            return (
+              <Fragment key={i}>
+                {head && (
+                  <div className="epic-section">
+                    {sec} <span>{sectionCount(sec)}</span>
+                  </div>
+                )}
+                {render(it)}
+              </Fragment>
+            );
+          })}
+          {(hidden > 0 || more.size > 0) && (
+            <div className="epic-more-bar">
+              {hidden > 0 && (
+                <button className="epic-more" onClick={() => setExtra(extra + MORE_STEP)}>
+                  Xem thêm {Math.min(MORE_STEP, hidden)}
+                  <span className="epic-more-left"> · còn {hidden}</span>
+                </button>
+              )}
+              {more.size > 0 && (
+                <button className="epic-more less" onClick={less}>
+                  Thu gọn
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -789,7 +912,9 @@ function EpicGroup({
       items={sorted}
       limit={3}
       store="epic"
-      keep={(e) => `${e.project}/${e.epic}` === selected}
+      // Thu gọn vẫn hiện hết epic chưa merge; epic đã merge chỉ lấp cho đủ 3 mục, phần còn lại vào "Xem thêm"
+      keep={(e) => `${e.project}/${e.epic}` === selected || epicStatus(e).cls !== "merged"}
+      section={(e) => (epicMerged(e) ? "Đã merge" : "")}
       subtitle={
         <>
           {items.length} epic
@@ -799,6 +924,16 @@ function EpicGroup({
       render={(e) => {
         const id = `${e.project}/${e.epic}`;
         const status = epicStatus(e);
+        // Epic đã merge: một dòng gọn (tên, PR), đỡ phải cuộn khi mở thêm nhiều
+        if (epicMerged(e) && id !== selected)
+          return (
+            <button key={id} className="row epic compact" onClick={() => onSelect(id)} title={status.label}>
+              <b>{e.epic.replace(/^epic\//, "")}</b>
+              <span className="muted small">
+                {e.epic_pr ? `PR #${e.epic_pr.number}` : `${e.done}/${e.total} task`}
+              </span>
+            </button>
+          );
         return (
           <button key={id} className={id === selected ? "row epic active" : "row epic"} onClick={() => onSelect(id)}>
             <div className="epic-line">
@@ -828,6 +963,12 @@ function EpicsTab({ state }: { state: AppState }) {
     setEpicsState(list);
   };
   const [filter, setFilter] = useState(() => localStorage.getItem("ahq-epic-project") || "");
+  // Ô tóm tắt chọn nhóm, dự án khi tab Epic đang mở sẵn
+  useEffect(() => {
+    const sync = () => setFilter(localStorage.getItem("ahq-epic-project") || "");
+    window.addEventListener("ahq-epic-filter", sync);
+    return () => window.removeEventListener("ahq-epic-filter", sync);
+  }, []);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState(() =>
     epicsCache?.[0] ? `${epicsCache[0].project}/${epicsCache[0].epic}` : "",
