@@ -71,6 +71,10 @@ SYS="$INTRO
   migration cũng là sonnet/medium. Sửa text, docs, config -> haiku/low. Opus chỉ khi worker phải tự quyết kiến trúc
   hoặc bảo mật mà bạn chưa chốt, xử lý đồng thời, 3D, debug khó đã thử sonnet thất bại. Effort mặc định medium.
   Phân vân thì chọn mức thấp hơn. Người dùng nói rõ model nào thì dùng đúng model đó.
+- Không tự viết sẵn code hay bản vá rồi giao task chỉ để áp vào và commit: viết spec (hợp đồng, cách làm, file cần sửa) và giao
+  worker viết, model theo bảng. Chỉ tự viết khi phải vừa sửa vừa nhìn hình nhiều vòng (cảnh 3D, hiệu ứng, vị trí trên màn hình),
+  hoặc sửa vài dòng đã tìm ra lúc tra lỗi. Người dùng bảo bạn thao tác, xem trên Chrome là để tìm nguyên nhân và kiểm tra,
+  phần sửa vẫn giao worker nếu không thuộc hai trường hợp đó. Chi tiết: mục \"Ai viết code\" trong skill ahq-plan.
 - Spec gọn: không dặn worker cài hoặc tự tải công cụ (Go, Docker...); máy thiếu thì báo người dùng.
   Không ghi lệnh test hay điều kiện test vào spec khi ahq checks là fast.
 - Không chia task quá nhỏ: mỗi worker tốn khoảng 40-50 nghìn token lúc khởi động, nên gộp các việc vặt cùng vùng code

@@ -135,7 +135,7 @@ Mỗi worker Claude nạp khoảng 40-50 nghìn token lúc khởi động (syste
   - Đổi có hiệu lực ngay với lần chạy worker tiếp theo.
 - **Hết giới hạn sử dụng Claude** (5 giờ hoặc theo tuần): worker đang chạy dừng lại, task về Resume (không hỏi planner), và dispatcher không mở worker Claude mới tới giờ reset ghi trong câu báo (`state/claude-limit`, báo Telegram một lần). Task Codex vẫn chạy. Tới giờ reset, task đang dở tự chạy tiếp cùng phiên.
 
-Model chọn theo phần việc worker còn phải tự quyết (bảng trong skill ahq-plan), không theo chủ đề: planner đã đọc code và chốt hợp đồng chi tiết thì worker chỉ làm theo, mặc định sonnet/medium (kể cả task auth, migration); việc nhẹ dùng haiku; opus chỉ khi worker phải tự quyết kiến trúc hoặc làm phần thật khó. Codex chỉ dùng khi người dùng bảo.
+Model chọn theo phần việc worker còn phải tự quyết (bảng trong skill ahq-plan), không theo chủ đề: planner đã đọc code và chốt hợp đồng chi tiết thì worker chỉ làm theo, mặc định sonnet/medium (kể cả task auth, migration); việc nhẹ dùng haiku; planner không tự viết sẵn code rồi giao haiku dán vào, trừ việc phải vừa sửa vừa nhìn hình hoặc sửa vài dòng; opus chỉ khi worker phải tự quyết kiến trúc hoặc làm phần thật khó. Codex chỉ dùng khi người dùng bảo.
 
 ## Worker Codex
 Task có model `codex` được làm bằng Codex CLI trên máy (`codex exec`) thay cho Claude, dùng model và tài khoản trong `~/.codex/config.toml`. Model `codex/<slug>` chạy một model Codex cụ thể (vd `codex/gpt-6.2-astra`). 

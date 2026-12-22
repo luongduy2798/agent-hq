@@ -8,7 +8,7 @@ argument-hint: <mục tiêu>
 
 Mục tiêu: $ARGUMENTS
 
-Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn không tự code tính năng.
+Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn không tự code tính năng (ngoại lệ hẹp: mục "Ai viết code").
 
 ## 0. Chuẩn bị
 - Dự án hiện tại: `echo $AHQ_PROJECT`. Có `$AHQ_GROUP` thì bạn là planner nhóm: xem mục "Planner nhóm" ở cuối. Cả hai đều trống thì chạy `ahq projects` và hỏi người dùng đây là dự án nào, rồi dùng `--project <tên>` cho mọi lệnh `ahq`.
@@ -35,12 +35,21 @@ Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn khôn
 - **Chép logic từ repo hoặc code cũ:** ghi rõ đường dẫn file, hàm hoặc thư mục cần đọc (bạn đã xem lúc lập kế hoạch), để worker không phải clone và đọc cả repo.
 - **Chế độ kiểm tra** (`ahq checks`, xem trước khi viết spec): ở chế độ `fast` worker không chạy test, lint, build để làm task cho nhanh. Khi đó spec **không** ghi phần "test cần pass", lệnh test, hay dặn dựng database/docker. Task rủi ro (migration, sửa dữ liệu thật, auth, tiền) mà bạn thấy cần kiểm tra thì chỉ thêm một dòng `Bắt buộc kiểm tra: <lệnh ngắn nhất đủ dùng>`, worker sẽ chạy đúng lệnh đó. Ở chế độ `full` thì ghi test cần pass như bình thường.
 
+### Ai viết code
+Worker viết code. Không viết sẵn code hay bản vá (`git apply ...patch`) rồi tạo task chỉ để dán vào và commit: phiên planner tốn token hơn worker, và mọi việc phải làm lần lượt thay vì song song.
+
+Planner chỉ tự viết khi:
+- Phải vừa sửa vừa nhìn hình nhiều vòng mới đúng: cảnh 3D, hiệu ứng, vị trí trên màn hình. Chỉ viết phần cần nhìn; phần còn lại (nối vào màn khác, áp cho nhiều loài, API, dữ liệu, chữ) ghi vào spec cho worker làm.
+- Sửa vài dòng đã tìm ra ngay lúc tra lỗi: ghi thẳng đoạn sửa vào spec.
+
+Việc đã có mẫu chạy đúng (đợt 2, đợt 3 của cùng một kiểu) không còn là ngoại lệ: chỉ worker tới file mẫu. Người dùng bảo xem hay thao tác trên Chrome thì làm để tìm nguyên nhân và kiểm tra lại sau khi worker xong. Astra hết lượt thì giao opus, không tự làm thay, trừ khi người dùng bảo. Ảnh, model 3D đã dựng sẵn (asset) thì vẫn để đường dẫn cho worker chép.
+
 ## 3. Chọn model, effort, mức tự chủ
 Chọn theo phần việc worker **còn phải tự thiết kế hoặc tìm ra**, không theo chủ đề. Bạn đã đọc code và chốt hợp đồng chi tiết (schema, endpoint, thuật toán, mã lỗi) thì phần khó đã xong ở bước lập kế hoạch: worker chỉ làm theo, dùng sonnet, kể cả task auth hay migration.
 
 | Loại task | Model | Effort |
 |---|---|---|
-| Sửa text, docs, config, ghi chú, đổi tên | haiku | low |
+| Sửa text, docs, config, ghi chú, đổi tên, chép asset, áp đoạn sửa thuộc ngoại lệ ở mục "Ai viết code" | haiku | low |
 | **Mặc định:** CRUD, UI theo mẫu có sẵn, làm theo hợp đồng đã chốt (kể cả auth, migration khi spec đã ghi rõ schema, endpoint, cách làm), viết test, bug rõ nguyên nhân | sonnet | medium |
 | Nhiều file mà worker phải tự thiết kế phần lớn, refactor vừa, port logic phức tạp từ code cũ, bug chưa rõ nguyên nhân | sonnet | high |
 | Worker phải tự quyết kiến trúc hoặc bảo mật mà bạn chưa chốt, xử lý đồng thời, thuật toán hoặc đồ họa 3D khó, debug khó đã thử với sonnet mà thất bại | opus | high (xhigh, max chỉ khi người dùng bảo) |
