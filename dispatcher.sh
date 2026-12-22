@@ -19,8 +19,28 @@ case "$TRIGGER" in schedule|kick|app|manual) ;; *) TRIGGER=manual ;; esac
 # repo ở đó báo "Operation not permitted". Nếu tmux server đang chạy (mở từ app/Terminal, worker cũng
 # chạy ở đó) thì chuyển lượt sang tmux để có cùng quyền. Không có tmux thì chạy tiếp ở đây; các bước
 # dọn tự bỏ qua khi git lỗi. Cách triệt để: để repo ngoài Desktop/Documents/Downloads.
-if [ "$TRIGGER" = schedule ] && [ -z "$AHQ_VIA_TMUX" ] && tmux list-sessions >/dev/null 2>&1; then
-  tmux run-shell -b "AHQ_VIA_TMUX=1 /bin/bash $(printf '%q' "$HQ/dispatcher.sh") schedule >> $(printf '%q' "$HQ/logs/launchd-dispatcher.log") 2>&1" \
+# Phiên tmux bị mất (macOS Force Quit app worker chạy kéo theo cả server, máy thiếu bộ nhớ...) mà không phải do stop.sh:
+# mở lại ở đây, để planner và worker không nằm im tới khi bấm Start. Server do launchd chạy (ensure_tmux_server), nên
+# tạo từ đâu cũng được; bình thường lib/tmux-server.sh đã tự mở lại phiên ngay khi launchd khởi động lại server.
+if [ ! -f "$HQ/state/paused" ]; then
+  # Server workers tạo trước khi có tác vụ launchd (không thuộc launchd): hết worker thì tắt, để launchd mở lại đúng cách.
+  # Chỉ làm ở lượt chưa chạy trong tmux (tắt server từ bên trong thì chính lượt này chết theo).
+  if [ -z "$AHQ_VIA_TMUX" ] && tmux_w list-sessions >/dev/null 2>&1 && ! tmux_job_running workers \
+    && ! tmux_w list-windows -t workers -F '#W' 2>/dev/null | grep -q '^T-'; then
+    tmux_w kill-server 2>/dev/null; sleep 1
+    ensure_workers && log "Chuyển tmux workers sang tác vụ launchd riêng"
+  fi
+  # Đang chuyển từ tmux cũ (socket mặc định, planner và worker chung một server): planner cũ còn thì không mở thêm
+  # planner thứ hai ở server mới (hai planner cùng resume một session)
+  if ! tmux_p has-session -t planner 2>/dev/null && ! tmux has-session -t planner 2>/dev/null; then
+    sync_planner_windows --create >/dev/null && log "tmux planner bị mất: mở lại planner"
+  fi
+  if ! tmux_w has-session -t workers 2>/dev/null; then
+    ensure_workers && log "tmux workers bị mất: mở lại phiên workers"
+  fi
+fi
+if [ "$TRIGGER" = schedule ] && [ -z "$AHQ_VIA_TMUX" ] && tmux_w list-sessions >/dev/null 2>&1; then
+  tmux_w run-shell -b "AHQ_VIA_TMUX=1 /bin/bash $(printf '%q' "$HQ/dispatcher.sh") schedule >> $(printf '%q' "$HQ/logs/launchd-dispatcher.log") 2>&1" \
     && exit 0
 fi
 INTERVAL="${DISPATCH_INTERVAL:-120}"
@@ -47,11 +67,11 @@ for round in 1 2 3; do
 rm -f "$AGAIN"
 
 WS="workers"
-tmux has-session -t "$WS" 2>/dev/null || \
-  tmux new-session -d -s "$WS" -n home "echo 'Phiên worker. Ctrl+B rồi số để xem từng worker.'; while true; do sleep 3600; done"
+# Chưa có phiên workers mà lượt này đang ở trong tmux (vd kick từ planner): chờ lượt launchd sau mở phiên
+ensure_workers || { log "Không mở được tmux workers (tác vụ launchd com.agenthq.tmux-workers): chờ lượt sau"; break; }
 
-running() { tmux list-windows -t "$WS" -F '#W' 2>/dev/null | grep -c '^T-' ; }
-has_window() { tmux list-windows -t "$WS" -F '#W' 2>/dev/null | grep -qx "$1"; }
+running() { worker_windows | grep -c '^T-' ; }
+has_window() { worker_windows | grep -qx "$1"; }
 
 # deps_done TASK_JSON -> 0 nếu mọi task trong blocked_by đã Done (board tính sẵn)
 deps_done() { [ "$(printf '%s' "$1" | jq -r '.deps_done')" = "true" ]; }
@@ -59,6 +79,28 @@ deps_done() { [ "$(printf '%s' "$1" | jq -r '.deps_done')" = "true" ]; }
 # 1. Mở khóa task Waiting
 query_status Waiting | jq -r '.[] | select(.deps_done) | .id' | while IFS= read -r id; do
   set_status "$id" Ready Waiting && log "$(task_key "$id") Waiting -> Ready"
+done
+
+# 1b. Task mồ côi: "In progress" mà không còn cửa sổ worker và tiến trình worker-run (state/<task>.pid) đã chết, vd tmux
+# worker bị macOS Force Quit kèm app worker đang chạy (Blender). Lần đầu chạy lại (Resume, hoặc Ready nếu chưa có
+# session); lần thứ hai thì Failed: chính task đó nhiều khả năng làm chết worker, chạy lại nữa chỉ lặp vòng.
+# Đếm ở state/<task>.orphan, xóa khi dọn task. Đổi trạng thái có điều kiện (expect_status) để không đè task vừa xong.
+query_status "In progress" | jq -r '.[] | "\(.id) \(.session_id // "")"' | while read -r id sid; do
+  key=$(task_key "$id")
+  has_window "$key" && continue
+  pidf="$HQ/state/$key.pid"
+  if [ -f "$pidf" ] && ps -p "$(cat "$pidf")" -o command= 2>/dev/null | grep -F worker-run | grep -qF -- "$id"; then continue; fi
+  n=$(( $(cat "$HQ/state/$key.orphan" 2>/dev/null || echo 0) + 1 ))
+  if [ "$n" -ge 2 ]; then
+    update_task "$id" "$(kv question "Worker chết giữa chừng lần thứ $n (tmux worker bị tắt, thường do macOS Force Quit app mà worker chạy, vd Blender). Không tự chạy lại nữa: xem log rồi Resume tay khi đã xử lý.")" \
+      "$(kv status Failed)" "$(kv expect_status "In progress")" >/dev/null 2>&1 || continue
+    log "$key worker chết giữa chừng lần $n -> Failed"; notify "⛔ $key: worker chết giữa chừng lần $n, chuyển Failed (không tự chạy lại)"
+  else
+    to=Ready; [ -n "$sid" ] && to=Resume
+    set_status "$id" "$to" "In progress" >/dev/null 2>&1 || continue
+    log "$key worker chết giữa chừng -> $to"; notify "⚠️ $key: worker chết giữa chừng, tự chạy lại ($to)"
+  fi
+  echo "$n" > "$HQ/state/$key.orphan"; rm -f "$pidf"
 done
 
 # 2. Câu hỏi chờ quá lâu
@@ -77,7 +119,7 @@ launch() { # launch ID MODE TRẠNG_THÁI_HIỆN_TẠI
   has_window "$key" && return 0
   # Nhận task có điều kiện: nếu trạng thái vừa bị đổi ở nơi khác (web, planner) thì bỏ qua
   set_status "$id" "In progress" "$from" 2>/dev/null || { log "$key bỏ qua: trạng thái đã đổi"; return 1; }
-  tmux new-window -d -t "$WS:" -n "$key" "$(printf '%q ' "$HQ/worker-run.sh" "$id" "$mode")"
+  tmux_w new-window -d -t "$WS:" -n "$key" "$(printf '%q ' "$HQ/worker-run.sh" "$id" "$mode")"
   log "$key bắt đầu ($mode)"
 }
 
@@ -146,6 +188,12 @@ if [ -z "$(find "$HQ/state" -maxdepth 1 -name cleanup.stamp -mmin -30 2>/dev/nul
   # Chỉ ghi lại epic được dọn hoặc lỗi, bỏ các dòng "bỏ qua" lặp lại mỗi lượt
   ( nohup /bin/bash -c '"$1" cleanup --all 2>&1 | grep -v ": bỏ qua" | sed "s/^/[$(date "+%F %T")] /" >> "$2"' \
       cleanup "$HQ/bin/ahq" "$HQ/logs/cleanup.log" >/dev/null 2>&1 & ) >/dev/null 2>&1
+fi
+# 6b. Mỗi lượt, khi AUTO_MERGE=1: dự phòng khi mất sự kiện (ahq pr đã tự merge ngay sau khi tạo PR). Thử tự merge
+#     (hoặc tạo task sửa) epic dev xong có PR mở mà trạng thái vừa đổi: epic xong trước khi bật cờ, máy tắt giữa
+#     chừng, PR bị conflict vì nhánh chính đổi. Epic không đổi thì bỏ qua ngay (chạy nền, có khóa một lượt một lúc)
+if [ "${AUTO_MERGE:-0}" = 1 ]; then
+  ( nohup "$HQ/bin/ahq" _auto-merge >/dev/null 2>>"$HQ/logs/agent-hq.log" & ) >/dev/null 2>&1
 fi
 # 7. Mỗi 6 giờ: gửi danh sách model trên máy (Codex, alias Claude) lên board để web hiển thị và cho chọn (chạy nền)
 if [ -z "$(find "$HQ/state" -maxdepth 1 -name models.stamp -mmin -360 2>/dev/null)" ]; then

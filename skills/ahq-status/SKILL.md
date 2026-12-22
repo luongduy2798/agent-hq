@@ -8,7 +8,7 @@ description: Báo cáo tình hình hệ thống agent-hq của dự án - task �
 1. Thu thập:
    ```
    ahq list                       # task đang mở của dự án (planner nhóm: của mọi dự án trong nhóm)
-   tmux list-windows -t workers  # worker đang chạy (cửa sổ T-<số>)
+   tmux -L ahq-workers list-windows -t workers  # worker đang chạy (cửa sổ T-<số>)
    cat "$(ahq plan)"              # epic đang chạy
    ahq epics                      # tiến độ từng epic
    ```

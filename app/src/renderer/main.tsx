@@ -291,6 +291,12 @@ const dayMonthHhmm = (sec: number) => {
   const d = new Date(sec * 1000);
   return `${hhmm(sec)} ${d.getDate()}/${d.getMonth() + 1}`;
 };
+/** Giờ merge PR của epic: "hôm nay 10:23" hoặc "10:23 14/12". */
+const mergedAtText = (e: EpicInfo) => {
+  const t = e.epic_pr?.state === "MERGED" && e.epic_pr.mergedAt ? Date.parse(e.epic_pr.mergedAt) / 1000 : NaN;
+  if (!Number.isFinite(t)) return "";
+  return sameDay(t) ? `hôm nay ${hhmm(t)}` : dayMonthHhmm(t);
+};
 const dayHhmm = (sec: number) => {
   const d = new Date(sec * 1000);
   const day = d.getDay() === 0 ? "CN" : `T${d.getDay() + 1}`;
@@ -354,7 +360,8 @@ function UnmergedEpics({ epics, groups, onOpen }: { epics: EpicInfo[] | null; gr
       {[...buckets].map(([filter, b]) => {
         const count = (phases: EpicPhase[]) => b.items.filter((e) => phases.includes(epicPhase(e))).length;
         const parts: [number, string, string][] = [
-          [count(["working", "fixing"]), "đang làm", ""],
+          [count(["working", "fixing", "creating"]), "đang làm", ""],
+          [count(["disk"]), "ổ đĩa đầy", "bad"],
           [count(["push", "conflict", "checks"]), "PR lỗi", "bad"],
           [count(["ready", "pending"]), "chờ merge", "ok"],
           [count(["nopr"]), "chưa có PR", "warn"],
@@ -401,6 +408,7 @@ function SummaryBox({
     return (
       <div className="summary bad">
         Board: {summary.error}
+        <DiskLine disk={summary.disk} />
         <UsageBox usage={summary.usage} />
       </div>
     );
@@ -414,6 +422,7 @@ function SummaryBox({
       <div>{summary.review} chờ review</div>
       <UnmergedEpics epics={epics} groups={groups} onOpen={onEpics} />
       {summary.failed.length > 0 && <div className="warn">{summary.failed.length} lỗi</div>}
+      <DiskLine disk={summary.disk} />
       {summary.needs.map((t) => (
         <button key={t.key} className="question" onClick={onOpen} title={t.question}>
           <b>{t.key}</b> {t.name}
@@ -571,14 +580,47 @@ function DiffView({ text }: { text: string }) {
 
 const PR_STATE: Record<string, string> = { OPEN: "đang mở", MERGED: "đã merge", CLOSED: "đã đóng" };
 
+const gbText = (mb: number) => `${(Math.floor(mb / 102.4) / 10).toLocaleString("vi-VN")} GB`;
+
+/** Cảnh báo ổ đĩa trong ô Hệ thống: dưới 2 GB thì worker, test, build, tạo PR đều lỗi ENOSPC. */
+function DiskLine({ disk }: { disk?: BoardSummary["disk"] }) {
+  if (!disk?.warn) return null;
+  return disk.low ? (
+    <div
+      className="summary-disk bad"
+      title="Worker, test, build và tạo PR cần trên 2 GB trống. Dọn đĩa rồi bấm Thử lại ở tab Epic."
+    >
+      Ổ đĩa đầy: còn {gbText(disk.freeMb)}, dọn đĩa để hệ thống chạy tiếp
+    </div>
+  ) : (
+    <div className="summary-disk warn" title="Dưới 2 GB thì worker, test, build và tạo PR sẽ lỗi.">
+      Ổ đĩa sắp đầy: còn {gbText(disk.freeMb)}
+    </div>
+  );
+}
+
 /**
  * Bước hiện tại của epic trong luồng duy nhất: đang làm → (dev xong) PR → kiểm tra → sửa → merge.
  * conflict, checks, push là các lý do PR chưa merge được; nút Sửa tạo task sửa ngay trong epic.
  */
-type EpicPhase = "working" | "fixing" | "merged" | "push" | "conflict" | "checks" | "pending" | "ready" | "nopr";
+type EpicPhase =
+  | "working"
+  | "fixing"
+  | "creating"
+  | "merged"
+  | "disk"
+  | "push"
+  | "conflict"
+  | "checks"
+  | "pending"
+  | "ready"
+  | "nopr";
 function epicPhase(e: EpicInfo): EpicPhase {
   if (e.open > 0) return e.fix_task ? "fixing" : "working";
+  if (e.pr_running) return "creating";
   if (e.files === 0) return "merged";
+  // Ổ đĩa đầy chặn cả push lẫn task sửa: báo riêng để biết phải dọn đĩa, không phải sửa code
+  if (e.disk_full) return "disk";
   if (e.pr_error) return "push";
   if (e.epic_pr?.state !== "OPEN") return "nopr";
   // Kết quả Kiểm tra chỉ dùng khi là của đúng PR đang mở
@@ -594,8 +636,12 @@ function epicStatus(e: EpicInfo): { label: string; cls: string } {
       return { label: "đang làm", cls: "run" };
     case "fixing":
       return { label: `đang sửa ${e.fix_task}`, cls: "run" };
+    case "creating":
+      return { label: e.epic_pr?.state === "OPEN" ? `đang đẩy lên PR #${e.epic_pr.number}` : "đang tạo PR", cls: "run" };
     case "merged":
       return { label: "đã merge", cls: "merged" };
+    case "disk":
+      return { label: "ổ đĩa đầy", cls: "bad" };
     case "push":
       return { label: "lỗi tạo PR", cls: "bad" };
     case "conflict":
@@ -630,7 +676,24 @@ function PrPanel({
   const info: Record<EpicPhase, { tone: string; title: string; text: string }> = {
     working: { tone: "", title: "Đang làm", text: `Còn ${e.open} task. PR được tạo hoặc cập nhật tự động khi task xong.` },
     fixing: { tone: "", title: `${e.fix_task} đang sửa`, text: "Xong thì PR tự cập nhật. Kiểm tra lại sau." },
-    merged: { tone: "good", title: "Đã merge", text: `Mọi thay đổi của epic đã nằm trong ${e.base}.` },
+    creating: {
+      tone: "",
+      title: openPr ? `Đang đẩy lên PR #${openPr.number}…` : "Đang tạo PR…",
+      text: "Đang push nhánh epic: hook của repo chạy test, build trước khi push (thường 1–3 phút), xong thì tạo hoặc cập nhật PR.",
+    },
+    merged: {
+      tone: "good",
+      title: mergedAtText(e) ? `Đã merge ${mergedAtText(e)}` : "Đã merge",
+      text: `Mọi thay đổi của epic đã nằm trong ${e.base}.`,
+    },
+    disk: {
+      tone: "bad",
+      title: openPr ? `Ổ đĩa đầy: chưa cập nhật được PR #${openPr.number}` : "Ổ đĩa đầy: chưa tạo được PR",
+      text:
+        (e.disk_free_mb ?? 0) >= 2048
+          ? `Lần push trước lỗi vì ổ đĩa đầy (ENOSPC). Ổ đĩa giờ còn ${gbText(e.disk_free_mb!)} trống: bấm Thử lại.`
+          : `Ổ đĩa chỉ còn ${gbText(e.disk_free_mb ?? 0)} trống. Test, build trước khi push (và worker sửa) cần trên 2 GB. Dọn đĩa rồi bấm Thử lại.`,
+    },
     push: { tone: "bad", title: "Chưa tạo được PR", text: "Hook trước khi push (test, build) chặn lại. Bấm Sửa để tạo task sửa trong epic." },
     conflict: {
       tone: "bad",
@@ -665,7 +728,7 @@ function PrPanel({
               Mở PR #{openPr.number}
             </button>
           )}
-          {phase !== "working" && phase !== "merged" && (
+          {phase !== "working" && phase !== "merged" && phase !== "creating" && (
             <button disabled={busy} onClick={() => onAction("check")} title="Hỏi GitHub và git xem vì sao PR chưa merge được">
               Kiểm tra
             </button>
@@ -675,12 +738,12 @@ function PrPanel({
               Sửa
             </button>
           )}
-          {(phase === "nopr" || phase === "push") && (
-            <button className={phase === "nopr" ? "primary" : ""} disabled={busy} onClick={() => onAction("pr")}>
-              {phase === "push" ? "Thử lại" : "Tạo PR"}
+          {(phase === "nopr" || phase === "push" || phase === "disk") && (
+            <button className={phase === "push" ? "" : "primary"} disabled={busy} onClick={() => onAction("pr")}>
+              {phase === "nopr" ? "Tạo PR" : "Thử lại"}
             </button>
           )}
-          {openPr && phase !== "working" && phase !== "fixing" && (e.unpushed ?? 0) > 0 && (
+          {openPr && phase !== "working" && phase !== "fixing" && phase !== "creating" && (e.unpushed ?? 0) > 0 && (
             <button disabled={busy} onClick={() => onAction("pr")} title="Epic trên máy có commit chưa có trên PR">
               Đẩy {e.unpushed} commit lên PR
             </button>
@@ -705,7 +768,7 @@ function PrPanel({
           ))}
         </div>
       )}
-      {phase === "push" && e.pr_error && (
+      {(phase === "push" || phase === "disk") && e.pr_error && (
         <details>
           <summary>Log lúc push</summary>
           <pre className="output">{e.pr_error}</pre>
@@ -902,8 +965,11 @@ function EpicGroup({
 }) {
   // Cùng trạng thái thì epic mới nhất (task số lớn nhất) lên trước
   const newest = (e: EpicInfo) => Math.max(0, ...e.tasks.map((t) => Number(t.key.replace(/\D/g, "")) || 0));
+  // Epic đã merge: merge gần nhất lên trước (không có giờ merge thì xếp sau, theo task mới nhất)
+  const mergedMs = (e: EpicInfo) => (e.epic_pr?.state === "MERGED" && e.epic_pr.mergedAt ? Date.parse(e.epic_pr.mergedAt) || 0 : 0);
   const sorted = [...items].sort(
-    (a, b) => EPIC_RANK[epicStatus(a).cls] - EPIC_RANK[epicStatus(b).cls] || newest(b) - newest(a),
+    (a, b) =>
+      EPIC_RANK[epicStatus(a).cls] - EPIC_RANK[epicStatus(b).cls] || mergedMs(b) - mergedMs(a) || newest(b) - newest(a),
   );
   const active = items.filter((e) => e.open > 0).length;
   return (
@@ -927,10 +993,16 @@ function EpicGroup({
         // Epic đã merge: một dòng gọn (tên, PR), đỡ phải cuộn khi mở thêm nhiều
         if (epicMerged(e) && id !== selected)
           return (
-            <button key={id} className="row epic compact" onClick={() => onSelect(id)} title={status.label}>
+            <button
+              key={id}
+              className="row epic compact"
+              onClick={() => onSelect(id)}
+              title={e.epic_pr?.mergedAt ? `Merge lúc ${new Date(e.epic_pr.mergedAt).toLocaleString("vi-VN")}` : status.label}
+            >
               <b>{e.epic.replace(/^epic\//, "")}</b>
-              <span className="muted small">
+              <span className="muted small epic-compact-meta">
                 {e.epic_pr ? `PR #${e.epic_pr.number}` : `${e.done}/${e.total} task`}
+                {mergedAtText(e) && <span className="epic-merged-at"> · {mergedAtText(e)}</span>}
               </span>
             </button>
           );

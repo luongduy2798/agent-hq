@@ -87,27 +87,82 @@ planner_names() {
   local p
   for p in $(project_names); do planner_of "$p"; echo; done | awk 'NF && !seen[$0]++'
 }
+# Planner và worker chạy ở hai tmux server riêng (socket ahq-planner, ahq-workers), mỗi server là một tác vụ launchd riêng
+# (com.agenthq.tmux-planner, com.agenthq.tmux-workers, chạy lib/tmux-server.sh). Worker chạy app có giao diện (Blender...)
+# có thể bị macOS Force Quit kèm mọi tiến trình cùng nguồn khởi động: hai server cùng được tạo từ một chỗ (start.sh, một
+# lượt dispatcher) thì chết chung, kể cả khi khác socket. Tác vụ launchd riêng thì chỉ server worker chết, launchd tự mở
+# lại nó. Vì vậy không bao giờ để lệnh tmux tự tạo server (new-session khi server chưa chạy): gọi ensure_tmux_server trước.
+AHQ_TMUX_P=ahq-planner
+AHQ_TMUX_W=ahq-workers
+tmux_p() { tmux -L "$AHQ_TMUX_P" "$@"; }
+tmux_w() { tmux -L "$AHQ_TMUX_W" "$@"; }
+# tmux_job_running planner|workers: server đó đang chạy dưới tác vụ launchd của nó
+tmux_job_running() { launchctl print "gui/$(id -u)/com.agenthq.tmux-$1" 2>/dev/null | grep -q 'state = running'; }
+# ensure_tmux_server planner|workers: server đang chạy dưới tác vụ launchd của nó. Chưa có file plist thì tạo, chưa nạp
+# thì nạp, đã nạp mà không chạy thì kickstart. Trả lỗi nếu sau vài giây server vẫn chưa nhận lệnh.
+ensure_tmux_server() {
+  local name="$1" sock="ahq-$1" label="com.agenthq.tmux-$1" u i tm
+  local plist="$HOME/Library/LaunchAgents/$label.plist"
+  tmux -L "$sock" list-sessions >/dev/null 2>&1 && return 0
+  u=$(id -u)
+  if [ ! -f "$plist" ]; then
+    tm=$(command -v tmux) || return 1
+    mkdir -p "$HOME/Library/LaunchAgents"
+    cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$HQ/lib/tmux-server.sh</string><string>$name</string><string>$tm</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>EnvironmentVariables</key><dict><key>LANG</key><string>en_US.UTF-8</string></dict>
+  <key>StandardOutPath</key><string>$HQ/logs/launchd-tmux-$name.log</string>
+  <key>StandardErrorPath</key><string>$HQ/logs/launchd-tmux-$name.log</string>
+</dict></plist>
+PLIST
+  fi
+  if launchctl print "gui/$u/$label" >/dev/null 2>&1; then launchctl kickstart "gui/$u/$label" >/dev/null 2>&1
+  else launchctl bootstrap "gui/$u" "$plist" 2>/dev/null; fi
+  for i in $(seq 1 30); do tmux -L "$sock" list-sessions >/dev/null 2>&1 && return 0; sleep 0.2; done
+  return 1
+}
+# worker_windows: tên các cửa sổ của phiên workers, gồm cả tmux cũ (socket mặc định) còn chạy worker từ trước khi tách
+worker_windows() { { tmux_w list-windows -t workers -F '#W'; tmux list-windows -t workers -F '#W'; } 2>/dev/null; }
+# ensure_workers: có phiên tmux "workers" (kèm cửa sổ giữ Mac thức), trong server workers do launchd chạy.
+ensure_workers() {
+  if ! tmux_w has-session -t workers 2>/dev/null; then
+    ensure_tmux_server workers || return 1
+    # Có thể tranh với lib/tmux-server.sh cùng tạo phiên: báo trùng phiên thì vẫn là có phiên
+    tmux_w new-session -d -s workers -n home "echo 'Phiên worker: Ctrl+B rồi số để xem từng worker.'; while true; do sleep 3600; done" 2>/dev/null \
+      || tmux_w has-session -t workers 2>/dev/null || return 1
+  fi
+  tmux_w list-windows -t workers -F '#W' | grep -qx awake || tmux_w new-window -d -t workers: -n awake "caffeinate -is"
+  return 0
+}
 # sync_planner_windows: phiên tmux "planner" có đúng mỗi planner một cửa sổ. Mở cửa sổ còn thiếu, đóng cửa sổ không còn
 # dùng (vd dự án vừa được đưa vào nhóm). Session Claude (state/planner-<tên>.sid) giữ nguyên để mở lại vẫn resume được.
-# Chưa có phiên "planner" (hệ thống đang dừng) thì không làm gì, trừ khi gọi kèm --create (start.sh).
+# Chưa có phiên "planner" (hệ thống đang dừng) thì không làm gì, trừ khi gọi kèm --create (start.sh, dispatcher).
 sync_planner_windows() {
   local want have n
   want=$(planner_names)
   [ -n "$want" ] || return 0
-  [ "$1" = --create ] || tmux has-session -t planner 2>/dev/null || return 0
+  [ "$1" = --create ] || tmux_p has-session -t planner 2>/dev/null || return 0
+  # Server planner luôn do launchd chạy (không để new-session tự tạo server, nó sẽ chết chung với nơi gọi)
+  tmux_p has-session -t planner 2>/dev/null || ensure_tmux_server planner || return 1
   for n in $want; do
-    if ! tmux has-session -t planner 2>/dev/null; then
-      tmux new-session -d -s planner -n "$n" "$(printf '%q ' "$HQ/planner-loop.sh" "$n")" && echo "Mở planner $n"
-    elif ! tmux list-windows -t planner -F '#W' | grep -qxF "$n"; then
-      tmux new-window -d -t planner: -n "$n" "$(printf '%q ' "$HQ/planner-loop.sh" "$n")" && echo "Mở planner $n"
+    if ! tmux_p has-session -t planner 2>/dev/null; then
+      tmux_p new-session -d -s planner -n "$n" "$(printf '%q ' "$HQ/planner-loop.sh" "$n")" && echo "Mở planner $n"
+    elif ! tmux_p list-windows -t planner -F '#W' | grep -qxF "$n"; then
+      tmux_p new-window -d -t planner: -n "$n" "$(printf '%q ' "$HQ/planner-loop.sh" "$n")" && echo "Mở planner $n"
     fi
   done
-  have=$(tmux list-windows -t planner -F '#W' 2>/dev/null)
+  have=$(tmux_p list-windows -t planner -F '#W' 2>/dev/null)
   for n in $have; do
     printf '%s\n' "$want" | grep -qxF "$n" && continue
     # Chỉ đóng cửa sổ planner của agent-hq (dự án vừa vào nhóm, nhóm đã xóa), không đụng cửa sổ người dùng tự mở
     project_names | grep -qxF "$n" || [ -f "$HQ/state/planner-$n.sid" ] || continue
-    tmux kill-window -t "planner:$n" 2>/dev/null && echo "Đóng planner $n (không còn dùng)"
+    tmux_p kill-window -t "planner:$n" 2>/dev/null && echo "Đóng planner $n (không còn dùng)"
   done
   return 0
 }
@@ -316,7 +371,7 @@ cleanup_task() {
     log "$key dọn chưa xong, lượt sau thử lại: $(printf '%s' "$err" | tr '\n' ' ' | cut -c1-300)"
     return 1
   fi
-  rm -f "$HQ/state/$key.id" "$HQ/state/$key.summary" "$HQ/state/$key.conflicts" "$HQ/state/$key.hookfail" "$HQ/state/$key.runner"
+  rm -f "$HQ/state/$key.id" "$HQ/state/$key.summary" "$HQ/state/$key.conflicts" "$HQ/state/$key.hookfail" "$HQ/state/$key.runner" "$HQ/state/$key.pid" "$HQ/state/$key.orphan"
   log "$key dọn worktree ($st)"
 }
 
@@ -373,7 +428,9 @@ epic_check_done() {
     [ -f "$flag" ] && return 0
     touch "$flag"
     log "[$proj] $epic dev xong"
-    if [ "${AUTO_PR:-1}" = 1 ]; then
+    if [ "${AUTO_PR:-1}" = 1 ] && [ "${AUTO_MERGE:-0}" = 1 ]; then
+      notify "✅ [$proj] $epic dev xong, đang tạo PR vào $BASE_BRANCH và sẽ tự merge khi PR merge được (AUTO_MERGE=1). Conflict, check lỗi thì tự tạo task sửa (tối đa 3 vòng mỗi lần nhánh chính đổi)."
+    elif [ "${AUTO_PR:-1}" = 1 ]; then
       notify "✅ [$proj] $epic dev xong, đang tạo PR vào $BASE_BRANCH (không tự merge). Tab Epic: Mở PR để merge; PR chưa merge được thì Kiểm tra, Sửa."
     else
       notify "✅ [$proj] $epic dev xong. Kiểm tra ở $(epic_wt "$name") (hoặc tab Epic trong app), rồi tạo PR: ahq pr $name --project $proj"

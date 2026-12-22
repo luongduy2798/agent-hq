@@ -57,18 +57,18 @@ Cài tay:
    1. Nhắn @BotFather, `/newbot`, rồi điền token vào `TELEGRAM_BOT_TOKEN`.
    2. Nhắn bot một câu, chạy `./notify.sh --chat-id`, rồi điền `TELEGRAM_CHAT_ID`.
 6. `./install.sh`: cài skill, quyền, launchd, rồi mở planner và workers.
-7. `tmux attach -t planner`, chấp nhận tin tưởng thư mục nếu được hỏi, và dặn planner: "Tìm hiểu repo và ghi phần Ghi chú về codebase vào file kế hoạch".
+7. `tmux -L ahq-planner attach -t planner`, chấp nhận tin tưởng thư mục nếu được hỏi, và dặn planner: "Tìm hiểu repo và ghi phần Ghi chú về codebase vào file kế hoạch".
 8. Thêm vào `~/.zshrc`: `export PATH="$HOME/agent-hq/bin:$PATH"`.
 9. macOS: System Settings > Energy (hoặc Battery > Options), bật **Prevent automatic sleeping when the display is off**.
 
 ## Dùng hằng ngày
 | Việc | Cách |
 |---|---|
-| Giao mục tiêu | `tmux attach -t planner`, chọn cửa sổ dự án, rồi `/ahq-plan làm đăng nhập Google` |
+| Giao mục tiêu | `tmux -L ahq-planner attach -t planner`, chọn cửa sổ dự án, rồi `/ahq-plan làm đăng nhập Google` |
 | Xem tình hình | Mở board trên web (`ahq open`), hỏi planner, `/ahq-status`, hoặc `ahq list --all` |
 | Trả lời câu hỏi (Telegram báo) | Trả lời ngay trên board, nhắn planner của dự án đó, hoặc `ahq answer T-12 "..."` |
 | Lấy task từ Notion của team | Nhắn planner, ví dụ `/ahq-plan làm các task của tôi trong <link database Notion>`. Planner đọc qua Notion MCP (cần bật connector Notion cho Claude Code), tự chia việc, phụ thuộc, model rồi tạo task |
-| Xem worker | `tmux attach -t workers`; log: `tail -f ~/agent-hq/logs/T-<số>.log` |
+| Xem worker | `tmux -L ahq-workers attach -t workers`; log: `tail -f ~/agent-hq/logs/T-<số>.log` |
 | Kiểm tra kết quả | Tab **Epic** trong app (diff, mở thư mục), hoặc thư mục `worktrees/epic/<dự án>/<tên>` (trường `worktree` trong `ahq epics`). Xong thì `ahq pr <tên>` (hoặc nút Tạo PR) để tạo PR vào nhánh chính |
 | Thêm task vào epic đang làm | `/ahq-plan` như thường: planner thêm vào epic chưa merge. Epic đã có PR thì chạy lại `ahq pr <tên>` để cập nhật PR |
 | Thêm dự án | Thêm dòng vào `projects.conf`, rồi `./install.sh` |
@@ -78,7 +78,7 @@ Cài tay:
 | Gỡ | `./uninstall.sh` |
 
 Trong tmux: **Ctrl+B rồi D** để thoát xem (vẫn chạy). **Ctrl+B rồi số** để chuyển cửa sổ.
-Từ điện thoại: SSH vào Mac (ví dụ qua Tailscale, bằng app Termius) rồi `tmux attach -t planner`.
+Từ điện thoại: SSH vào Mac (ví dụ qua Tailscale, bằng app Termius) rồi `tmux -L ahq-planner attach -t planner`.
 
 ## App Mac (Agent HQ)
 App Electron trong [app/](app) gom mọi thứ vào một cửa sổ:
@@ -91,7 +91,7 @@ App Electron trong [app/](app) gom mọi thứ vào một cửa sổ:
 
 Đóng cửa sổ thì app vẫn nằm trên thanh menu (chữ **AHQ**, kèm số câu hỏi đang chờ). App báo bằng thông báo macOS khi có task cần trả lời hoặc bị lỗi.
 
-Terminal trong app gắn vào tmux qua một phiên phụ, nên đóng app không làm dừng agent nào. Agent vẫn do launchd và tmux chạy như trước.
+Terminal trong app gắn vào tmux qua một phiên phụ, nên đóng app không làm dừng agent nào. Agent vẫn do launchd và tmux chạy như trước. Planner và worker ở hai tmux server riêng (socket `ahq-planner`, `ahq-workers`), mỗi server là một tác vụ launchd riêng (`com.agenthq.tmux-planner`, `com.agenthq.tmux-workers`, tự tạo lần đầu chạy). Worker chạy app có giao diện (vd Blender) có thể bị macOS Force Quit kèm mọi tiến trình cùng nguồn khởi động; tách tác vụ launchd thì chỉ server worker chết, planner và Remote Control vẫn sống. launchd mở lại server bị giết sau vài giây và tự mở lại phiên (trừ khi đang tạm dừng); task của worker chết giữa chừng về Resume, chết lần hai thì Failed.
 
 Build và cài:
 ```bash
@@ -115,6 +115,7 @@ Backlog ─(planner viết spec)─▶ Waiting ─(phụ thuộc Done)─▶ Rea
   - Chạy thử ở repo chính: nút **Thử ở repo chính** trong tab Epic (hoặc `ahq try <tên>`) đưa thư mục repo của dự án sang code mới nhất của epic (detached HEAD), nên chạy được như mọi khi với .env, node_modules, IDE, extension đã load. Repo phải không có thay đổi chưa commit. **Cập nhật bản thử** lấy thêm task mới ghép vào; **Về main** (`ahq try --back`) trả repo về nhánh cũ. Epic đang được thử thì không bị dọn.
   - Epic đã merge hết vào nhánh chính (PR đã merge, hoặc merge tay) và không còn task mở: được dọn ngay khi hệ thống thấy PR epic vừa chuyển sang đã merge (lúc app mở tab Epic hoặc planner xem epic, PR được kiểm tra lại mỗi phút), và cứ 30 phút dispatcher chạy `ahq cleanup --all` để dọn nốt (hoặc bấm **Dọn epic** trong tab Epic). Lệnh này xóa worktree tích hợp của epic, nhánh `epic/<tên>` và nhánh task trên máy lẫn origin, log thô `logs/T-<số>.jsonl`, rồi ghi một dòng tổng kết vào mục "Epic đã xong" của file kế hoạch (`plans/<dự án>.md`, hoặc `plans/<nhóm>.md`). Xem trước bằng `ahq cleanup <tên> --dry-run`. Kết quả ghi ở `logs/cleanup.log`.
   - **PR của epic, một luồng duy nhất:** epic dev xong → hệ thống tự tạo PR của epic (`ahq pr`: ghép main mới nhất vào epic nếu không conflict, push từ worktree epic, tạo hoặc cập nhật PR; conflict vẫn tạo PR). Tab Epic có ô PR với trạng thái: *chờ merge* (nút **Mở PR** để merge trên GitHub), *conflict*, *check lỗi*, *lỗi tạo PR* (hook chặn push), *chưa có PR*. Bấm **Kiểm tra** (`ahq epic-check`) để xem nguyên nhân: file conflict, check CI lỗi, log hook. Bấm **Sửa** (`ahq epic-fix`) để tạo một task sửa ngay trong epic (sonnet/medium, có dòng "Bắt buộc kiểm tra"); conflict thì worker nhận worktree đang dở lượt merge main và task được ghép vào epic bằng merge thật. Task sửa xong thì PR tự cập nhật. Merge PR ở đâu cũng được, epic tự chuyển "đã merge" và tự dọn. Planner không tự làm PR hay giải conflict.
+  - **Tự merge (cờ `AUTO_MERGE`, mặc định `0` = tắt, bạn tự merge):** đặt `AUTO_MERGE=1` trong `config.env` (hoặc Cài đặt > Tự merge PR của epic). Sau mỗi lần `ahq pr`, khi epic hết task mở, hệ thống chạy `ahq epic-merge`: chờ check CI chạy xong (tối đa ~15 phút), không conflict, không check lỗi và GitHub báo merge được thì merge theo cách merge mặc định của bạn trên repo (chỉ merge đúng commit vừa kiểm tra). Không merge được vì conflict, check CI lỗi hoặc hook chặn push (test, build lỗi) thì tự tạo task sửa trong epic như bấm **Sửa**; task xong thì PR tự cập nhật và thử merge lại. Tự sửa tối đa 3 vòng trên cùng một nhánh chính (nhánh chính đổi, ví dụ epic khác vừa merge gây conflict mới, thì đếm lại) và 8 vòng tổng mỗi epic (đếm ở `state/epic-<dự án>-<tên>.autofix`, xóa khi merge xong), quá thì dừng và báo bạn. Ổ đĩa đầy (còn dưới 2 GB, hoặc build báo ENOSPC) thì `ahq pr` không chạy build mà báo ngay, tự merge không tạo task sửa; tab Epic hiện **ổ đĩa đầy** (nút Thử lại), ô Hệ thống hiện dung lượng còn trống (vàng dưới 5 GB, đỏ dưới 2 GB) và app báo trên Mac. Dọn đĩa xong, lượt quét tự push lại. Lỗi task không sửa được (cần review, check chạy quá lâu, GitHub từ chối) thì chỉ báo lý do và giữ PR. Luồng chính: `ahq pr` tạo hoặc cập nhật PR xong là chạy `ahq epic-merge` ngay. Dự phòng khi mất sự kiện (bật cờ sau khi epic đã có PR, máy tắt giữa chừng), mỗi lượt dispatcher quét các epic dev xong có PR mở (hoặc lỗi push, hoặc chưa từng có PR vì `ahq pr` chết giữa chừng: chạy lại `ahq pr`, mỗi 30 phút) và thử lại khi trạng thái đổi (nhánh epic, nhánh chính, lỗi push): epic xong trước khi bật cờ, hay PR bị conflict vì nhánh chính đổi sau khi tạo, cũng được tự merge hoặc tự sửa. Chạy tay được: `ahq epic-merge <tên>`.
   - Log `logs/T-*` không đổi quá `LOG_KEEP_DAYS` ngày (mặc định 30) bị xóa; `logs/agent-hq.log` giữ 5000 dòng cuối.
   - Giữ lại để vẫn còn ngữ cảnh: task trên board (spec, câu hỏi, trả lời, lịch sử), commit squash trong nhánh chính ("T-n: tên" kèm tóm tắt), PR trên GitHub, file kế hoạch, `logs/T-<số>.log`, transcript của worker (`~/.claude/projects`). `ahq reject` một task đã dọn sẽ tạo lại worktree cùng đường dẫn nên worker vẫn resume được.
 - **Resume** chạy lại worker bằng `--resume <session>`, nên worker nhớ những gì đã làm. Planner có thể nâng model khi trả lời.

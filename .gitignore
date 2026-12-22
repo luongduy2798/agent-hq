@@ -4,3 +4,4 @@ logs/
 worktrees/
 state/
 groups.conf
+.claude/settings.local.json

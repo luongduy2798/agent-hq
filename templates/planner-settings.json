@@ -24,6 +24,8 @@
       "Bash(gh pr comment*)",
       "Bash(gh pr create*)",
       "Bash(tmux list-windows*)",
+      "Bash(tmux -L ahq-workers list-windows*)",
+      "Bash(tmux -L ahq-planner list-windows*)",
       "Bash(tail *)",
       "Read(/__HQ__/**)",
       "Edit(/__HQ__/plans/**)",
@@ -36,7 +38,10 @@
       "Bash(git push origin main*)",
       "Bash(git push origin master*)",
       "Bash(git reset --hard*)",
-      "Bash(git commit*)"
+      "Bash(git commit*)",
+      "Edit(/__HQ__/.claude/**)",
+      "Edit(~/.claude/settings*.json)",
+      "Edit(**/.claude/settings*.json)"
     ]
   },
   "crossSessionInbound": "accept"

@@ -257,8 +257,13 @@ export function appState(): AppState {
 }
 
 // ---------- Status ----------
+/** Planner và worker ở hai tmux server riêng (lib/common.sh: AHQ_TMUX_P, AHQ_TMUX_W): worker bị macOS Force Quit kèm
+ *  cả tmux server của nó thì planner không chết theo. Mọi lệnh tmux của app phải kèm -L đúng server. */
+export function tmuxArgs(session: string, ...args: string[]) {
+  return ["-L", session === "planner" ? "ahq-planner" : "ahq-workers", ...args];
+}
 async function tmuxWindows(session: string) {
-  const result = await run("tmux", ["list-windows", "-t", session, "-F", "#W"]);
+  const result = await run("tmux", tmuxArgs(session, "list-windows", "-t", session, "-F", "#W"));
   return result.code === 0 ? result.output.split("\n").filter(Boolean) : null;
 }
 async function launchd(label: string) {

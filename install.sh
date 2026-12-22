@@ -46,7 +46,7 @@ if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then ok "Telegram
 
 echo "3) Quyền và skill"
 sed "s#__HQ__#$HQ#g" templates/worker-settings.json  > state/worker-settings.json
-sed "s#__HQ__#$HQ#g" templates/planner-settings.json > state/planner-settings.json
+# Settings của planner do planner-loop.sh tạo mỗi lần mở (state/planner-settings-<tên>.json, kèm thư mục được đọc)
 chmod +x ./*.sh bin/ahq
 ok "settings cho planner và worker"
 mkdir -p "$HOME/.claude/skills"
@@ -91,6 +91,6 @@ ok "dispatcher mỗi ${DISPATCH_INTERVAL:-120}s, tự chạy khi đăng nhập"
 
 echo
 echo "Xong. Tiếp theo:"
-echo "  tmux attach -t planner     (mỗi dự án hoặc nhóm dự án một cửa sổ; Ctrl+B rồi số để chuyển; Ctrl+B rồi D để thoát xem)"
-echo "  Lần đầu mỗi planner: chấp nhận tin tưởng thư mục nếu được hỏi."
+echo "  tmux -L ahq-planner attach -t planner     (mỗi dự án hoặc nhóm dự án một cửa sổ; Ctrl+B rồi số để chuyển; Ctrl+B rồi D để thoát xem)"
+echo "  Lần đầu mở planner trong thư mục agent-hq: chấp nhận tin tưởng thư mục nếu được hỏi."
 echo "  Thêm vào ~/.zshrc:  export PATH=\"$HQ/bin:\$PATH\""

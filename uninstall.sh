@@ -8,5 +8,10 @@ for n in dispatcher start; do
   rm -f "$LA/com.agenthq.$n.plist"
 done
 "$HQ/stop.sh"
+# Hai tmux server (launchd giữ luôn chạy): gỡ sau stop.sh, khi task đang chạy đã được trả về Resume
+for n in tmux-planner tmux-workers; do
+  launchctl bootout "gui/$(id -u)/com.agenthq.$n" 2>/dev/null
+  rm -f "$LA/com.agenthq.$n.plist"
+done
 for d in "$HQ"/skills/*/; do rm -rf "$HOME/.claude/skills/$(basename "$d")"; done
 echo "Đã gỡ. Worktree còn lại xem bằng: git -C <repo> worktree list"

@@ -25,7 +25,7 @@ Task xong (Done) đã được hệ thống tự ghép (squash, mỗi task một
    - [ ] Test pass trên nhánh epic (chế độ `full`, hoặc khi người dùng bảo)
 4. Báo người dùng ngắn gọn: epic đã làm gì, điểm cần họ tự xem, kết quả test.
 5. Nếu có task cần sửa: `ahq reject <ID> "Cần sửa: 1) ... 2) ..."`. Worker sửa tiếp trên nhánh task, rồi được ghép lại vào epic (thành thêm một commit). Không sửa tay trong worktree epic.
-6. **Chỉ khi người dùng bảo tạo PR:** `ahq pr <tên>`. Lệnh này push `epic/<tên>` và tạo PR vào nhánh chính (đã có PR thì chỉ đẩy cập nhật). Gửi link PR cho người dùng. Bạn không bao giờ merge PR vào nhánh chính.
+6. **Chỉ khi người dùng bảo tạo PR:** `ahq pr <tên>`. Lệnh này push `epic/<tên>` và tạo PR vào nhánh chính (đã có PR thì chỉ đẩy cập nhật). Gửi link PR cho người dùng. Bạn không tự merge PR vào nhánh chính. Chỉ khi người dùng bảo merge thì chạy `ahq epic-merge <tên>` (merge khi hết task mở, không conflict, check CI qua). Khi `AUTO_MERGE=1` hệ thống tự làm việc này sau `ahq pr`.
 
 Cập nhật file `ahq plan`: trạng thái epic (dev xong / đã tạo PR / đã merge).
 

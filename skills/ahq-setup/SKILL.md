@@ -23,12 +23,12 @@ Thư mục hệ thống: `~/agent-hq` (gọi là HQ). Làm từng bước, kiể
    - Gửi thử bằng `./notify.sh "agent-hq: thử thông báo"`.
 6. **Cài đặt:** `./install.sh`. Đọc output, có lỗi thì sửa rồi chạy lại.
 7. **Kiểm tra:**
-   - `tmux ls` phải có phiên `planner` và `workers`.
+   - `tmux -L ahq-planner ls` phải có phiên `planner`, `tmux -L ahq-workers ls` có phiên `workers` (hai tmux server riêng).
    - `launchctl list | grep agenthq` phải có 2 dòng.
    - Chạy thử `./dispatcher.sh`, rồi xem `logs/agent-hq.log`.
 8. Nhắc người dùng:
    - bật System Settings > Energy > Prevent automatic sleeping when the display is off
-   - `tmux attach -t planner` để vào planner (chấp nhận tin tưởng thư mục nếu được hỏi)
+   - `tmux -L ahq-planner attach -t planner` để vào planner (chấp nhận tin tưởng thư mục nếu được hỏi)
    - thêm `export PATH="$HOME/agent-hq/bin:$PATH"` vào `~/.zshrc`
 
 ## add-project

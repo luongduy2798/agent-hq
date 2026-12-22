@@ -1,7 +1,7 @@
 import type { WebContents } from "electron";
 import * as pty from "node-pty";
 import type { PtyTarget } from "../shared/types";
-import { childEnv, hqDir, run } from "./hq";
+import { childEnv, hqDir, run, tmuxArgs } from "./hq";
 
 const terminals = new Map<string, pty.IPty>();
 let counter = 0;
@@ -21,7 +21,7 @@ export async function openTerminal(
     throw new Error("Phiên tmux không hợp lệ");
   if (!/^[\w.-]{1,60}$/.test(target.window))
     throw new Error("Tên cửa sổ không hợp lệ");
-  const exists = await run("tmux", ["has-session", "-t", target.session]);
+  const exists = await run("tmux", tmuxArgs(target.session, "has-session", "-t", target.session));
   if (exists.code !== 0)
     throw new Error(
       `Phiên tmux "${target.session}" chưa chạy. Vào mục Hệ thống và bấm Start.`,
@@ -30,7 +30,8 @@ export async function openTerminal(
   const id = `pty-${counter}`;
   const term = pty.spawn(
     "tmux",
-    [
+    tmuxArgs(
+      target.session,
       "new-session",
       "-t",
       target.session,
@@ -46,7 +47,7 @@ export async function openTerminal(
       "select-window",
       "-t",
       `${view}:${target.window}`,
-    ],
+    ),
     {
       name: "xterm-256color",
       cols: Math.max(cols, 20),

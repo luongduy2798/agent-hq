@@ -90,6 +90,20 @@ export const CONFIG_FIELDS: readonly {
     ],
     unset: "Chưa đặt (mặc định: Bật)",
   },
+  {
+    key: "AUTO_MERGE",
+    label: "Tự merge PR của epic",
+    secret: false,
+    options: [
+      { value: "0", label: "Tắt: bạn tự merge PR (Mở PR ở tab Epic)" },
+      {
+        value: "1",
+        label: "Bật: epic xong, không conflict, check CI qua thì tự merge; lỗi thì tự tạo task sửa (tối đa 3 vòng mỗi lần nhánh chính đổi)",
+        title: "Cần Tự tạo PR bật. Merge theo cách merge mặc định của bạn trên repo. Conflict, check CI lỗi, hook chặn push: tự tạo task sửa trong epic rồi thử lại, tối đa 3 vòng mỗi lần nhánh chính đổi, 8 vòng tổng mỗi epic. Ổ đĩa đầy thì chỉ báo. Cần review hay GitHub từ chối: chỉ báo, giữ PR",
+      },
+    ],
+    unset: "Chưa đặt (mặc định: Tắt)",
+  },
   { key: "DEFAULT_MODEL", label: "Model mặc định của worker", secret: false, options: MODEL_OPTIONS },
   {
     key: "WORKER_PROVIDER",
@@ -179,6 +193,8 @@ export interface BoardSummary {
   running: number;
   review: number;
   usage?: ClaudeUsage;
+  /** Dung lượng trống của ổ chứa agent-hq: low khi dưới 2 GB (test, build, worker không chạy được), warn khi dưới 5 GB */
+  disk?: { freeMb: number; low: boolean; warn: boolean };
 }
 
 /** Claude quota of the whole account, from the last rate_limit_event in worker logs (times in seconds). */
@@ -227,6 +243,8 @@ export interface EpicInfo {
     /** From the PR cache (gh pr list), refreshed every minute: MERGEABLE | CONFLICTING | UNKNOWN */
     mergeable?: string | null;
     mergeStateStatus?: string | null;
+    /** ISO time the PR was merged (MERGED only). */
+    mergedAt?: string | null;
   } | null;
   pr: string;
   worktree: string;
@@ -235,6 +253,11 @@ export interface EpicInfo {
   check?: EpicCheck | null;
   /** Last lines of the failed push (hook blocked it), cleared when a push succeeds. */
   pr_error?: string | null;
+  /** ahq pr is running for this epic right now (push with hook test/build, then create or update the PR). */
+  pr_running?: boolean;
+  /** Ổ đĩa đầy chặn PR của epic: lần push báo ENOSPC, hoặc còn dưới 2 GB khi PR chưa có hay đang lỗi */
+  disk_full?: boolean;
+  disk_free_mb?: number;
   /** Open fix task created by ahq epic-fix (or an older sync task). */
   fix_task?: string | null;
   /** Files that differ from the main branch (only what is not merged yet). */
@@ -274,7 +297,7 @@ export interface EpicCheck {
   failing_checks: { name: string; url: string }[];
   checks_pending: boolean;
   push_error: string | null;
-  cause: "conflict" | "checks" | "push" | null;
+  cause: "conflict" | "checks" | "push" | "disk" | null;
   summary: string;
 }
 

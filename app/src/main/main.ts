@@ -49,6 +49,7 @@ import {
   runAction,
   setHqDir,
   systemStatus,
+  tmuxArgs,
   workerLogs,
   writeConfig,
   writeProjects,
@@ -249,7 +250,7 @@ function registerIpc() {
   ipcMain.handle(
     "workers:logs",
     guard(async () => {
-      const windows = await run("tmux", ["list-windows", "-t", "workers", "-F", "#W"]);
+      const windows = await run("tmux", tmuxArgs("workers", "list-windows", "-t", "workers", "-F", "#W"));
       const logs = workerLogs(windows.code === 0 ? windows.output.split("\n") : []);
       // Gắn tên, trạng thái, model, effort từ board; board lỗi thì vẫn trả log
       const tasks = await fetchTasks().catch(() => []);

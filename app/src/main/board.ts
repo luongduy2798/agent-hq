@@ -11,7 +11,7 @@ import {
   nativeImage,
   shell,
 } from "electron";
-import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import type { Action, BoardSummary, Bounds, ClaudeUsage, TaskBrief } from "../shared/types";
 import { spawn } from "node:child_process";
@@ -243,7 +243,21 @@ function readClaudeUsage(): ClaudeUsage | undefined {
 }
 
 export async function fetchSummary(): Promise<BoardSummary> {
-  return { ...(await fetchBoardSummary()), usage: readClaudeUsage() };
+  return { ...(await fetchBoardSummary()), usage: readClaudeUsage(), disk: readDisk() };
+}
+
+/** Dung lượng trống của ổ chứa agent-hq (worktree, node_modules, build của worker đều nằm ở đây). Ngưỡng low khớp
+ *  DISK_MIN_MB của bin/ahq: dưới mức đó ahq pr không push, tự merge không tạo task sửa. */
+const DISK_LOW_MB = 2048;
+const DISK_WARN_MB = 5120;
+function readDisk(): BoardSummary["disk"] {
+  try {
+    const s = statfsSync(hqDir());
+    const freeMb = Math.floor((s.bavail * s.bsize) / 1048576);
+    return { freeMb, low: freeMb < DISK_LOW_MB, warn: freeMb < DISK_WARN_MB };
+  } catch {
+    return undefined;
+  }
 }
 
 async function fetchBoardSummary(): Promise<BoardSummary> {
@@ -296,10 +310,21 @@ export function startPoller(hooks: PollerHooks) {
 
 export const currentSummary = () => lastSummary;
 
+const gb = (mb: number) => (Math.floor(mb / 102.4) / 10).toLocaleString("vi-VN");
+
 function notifyNew(summary: BoardSummary, hooks: PollerHooks) {
   const items = [
     ...summary.needs.map((t) => ({ id: `q:${t.key}:${t.question}`, title: `${t.key} cần trả lời`, body: `${t.name}\n${t.question}` })),
     ...summary.failed.map((t) => ({ id: `f:${t.key}`, title: `${t.key} lỗi`, body: t.name })),
+    ...(summary.disk?.low
+      ? [
+          {
+            id: "disk:low",
+            title: "Ổ đĩa đầy",
+            body: `Còn ${gb(summary.disk.freeMb)} GB trống: worker, test, build và tạo PR sẽ lỗi. Dọn đĩa (cần trên 2 GB) rồi bấm Thử lại ở tab Epic.`,
+          },
+        ]
+      : []),
   ];
   const first = seen === null;
   const next = new Set(items.map((i) => i.id));
@@ -318,7 +343,7 @@ function updateTray(hooks: PollerHooks) {
   const s = lastSummary;
   const waiting = s?.needs.length ?? 0;
   const failed = s?.failed.length ?? 0;
-  tray.setTitle(waiting ? `AHQ ❓${waiting}` : failed ? `AHQ ⚠${failed}` : "AHQ");
+  tray.setTitle(waiting ? `AHQ ❓${waiting}` : failed ? `AHQ ⚠${failed}` : s?.disk?.low ? "AHQ 💾" : "AHQ");
   if (app.dock) app.dock.setBadge(waiting ? String(waiting) : "");
   const questions = (s?.needs ?? []).slice(0, 10).map((t) => ({
     label: `${t.key} · ${t.name}`.slice(0, 60),

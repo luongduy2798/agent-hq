@@ -21,6 +21,8 @@ LOGJ="$HQ/logs/$KEY.jsonl"
 LOGT="$HQ/logs/$KEY.log"
 WT="$HQ/worktrees/$KEY"
 echo "$ID" > "$HQ/state/$KEY.id"
+# pid của worker-run: dispatcher dùng để nhận ra task mồ côi (In progress mà worker đã chết)
+echo $$ > "$HQ/state/$KEY.pid"
 
 say() { echo "[$(date '+%T')] $*" | tee -a "$LOGT"; }
 fail_task() { say "THẤT BẠI: $*"; ahq fail "$ID" "$*" >/dev/null; notify "⛔ $KEY thất bại: $*"; sleep 5; exit 1; }
@@ -423,10 +425,10 @@ fi
 say "Trạng thái cuối: $STATUS"
 # Worker Codex không có SendMessage: báo câu hỏi vào cửa sổ planner của dự án hoặc nhóm (ghi rõ nguồn)
 if [ "$RUNNER" = codex ] && [ "$STATUS" = "Needs approval" ] \
-  && tmux list-windows -t planner -F '#W' 2>/dev/null | grep -qxF "$PLANNER"; then
+  && tmux_p list-windows -t planner -F '#W' 2>/dev/null | grep -qxF "$PLANNER"; then
   Q=$(get_task "$ID" | prop question | tr '\n' ' ')
-  tmux send-keys -t "planner:$PLANNER" -l "[Tin tự động từ worker $KEY (Codex, dự án $PROJECT), không phải người dùng] $KEY đang chờ trả lời: $Q (xử lý bằng skill ahq-answer)" \
-    && sleep 1 && tmux send-keys -t "planner:$PLANNER" Enter && say "Đã báo câu hỏi cho planner-$PLANNER"
+  tmux_p send-keys -t "planner:$PLANNER" -l "[Tin tự động từ worker $KEY (Codex, dự án $PROJECT), không phải người dùng] $KEY đang chờ trả lời: $Q (xử lý bằng skill ahq-answer)" \
+    && sleep 1 && tmux_p send-keys -t "planner:$PLANNER" Enter && say "Đã báo câu hỏi cho planner-$PLANNER"
 fi
 # Chạy dispatcher ngay: task phụ thuộc (hoặc vòng rebase) bắt đầu luôn
 kick 5
@@ -434,7 +436,13 @@ kick 5
 if [ "$STATUS" = "Done" ] && [ "${AUTO_PR:-1}" = 1 ]; then
   ahq pr "${EPIC:-$KEY}" --project "$PROJECT" 2>&1 | tee -a "$LOGT"
   # Mã lỗi của ahq pr, không phải của tee (vd hook husky chặn push vì test, build lỗi)
-  [ "${PIPESTATUS[0]}" = 0 ] \
-    || notify "⚠️ [$PROJECT] Không tạo hoặc cập nhật được PR cho ${EPIC:-$KEY}. Tab Epic > Kiểm tra để xem nguyên nhân, Sửa để tạo task sửa trong epic. Log: $LOGT"
+  if [ "${PIPESTATUS[0]}" != 0 ]; then
+    if [ -n "$EPIC" ] && [ "${AUTO_MERGE:-0}" = 1 ]; then
+      # Tự merge bật: hook chặn push (test, build lỗi) thì epic-merge tạo task sửa trong epic (tối đa 3 vòng)
+      ahq epic-merge "${EPIC#epic/}" --project "$PROJECT" --auto 2>&1 | tee -a "$LOGT"
+    else
+      notify "⚠️ [$PROJECT] Không tạo hoặc cập nhật được PR cho ${EPIC:-$KEY}. Tab Epic > Kiểm tra để xem nguyên nhân, Sửa để tạo task sửa trong epic. Log: $LOGT"
+    fi
+  fi
 fi
 sleep 3

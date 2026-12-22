@@ -1525,6 +1525,10 @@ pre.output {
   border-color: transparent;
   border-radius: 8px;
 }
+.epic-group-body .row.epic.compact .epic-compact-meta {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .epic-group-body .row.epic.compact:hover {
   background: rgba(255, 255, 255, 0.03);
   border-color: var(--line);
@@ -1687,5 +1691,12 @@ pre.output {
   color: var(--ok);
 }
 .summary-epics-sub .warn {
+  color: var(--warn);
+}
+.summary .summary-disk.bad {
+  color: var(--bad);
+  font-weight: 600;
+}
+.summary .summary-disk.warn {
   color: var(--warn);
 }

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Mở phiên tmux "planner" (mỗi dự án hoặc nhóm dự án một cửa sổ) và "workers" nếu chưa có.
+# Mở phiên tmux "planner" (mỗi dự án hoặc nhóm dự án một cửa sổ) và "workers" nếu chưa có, mỗi phiên một tmux server
+# riêng (socket ahq-planner, ahq-workers).
 # Chạy lại an toàn; launchd gọi khi đăng nhập Mac (tham số "login").
 # Bỏ trạng thái tạm dừng (state/paused) do stop.sh đặt, rồi cho dispatcher chạy ngay.
 # Khi đăng nhập mà hệ thống đang tạm dừng thì giữ nguyên, không tự mở lại.
@@ -15,14 +16,10 @@ fi
 # Mỗi planner một cửa sổ: dự án lẻ, hoặc nhóm dự án (groups.conf) dùng chung một planner
 sync_planner_windows --create >/dev/null
 
-tmux has-session -t workers 2>/dev/null || \
-  tmux new-session -d -s workers -n home "echo 'Phiên worker: Ctrl+B rồi số để xem từng worker.'; while true; do sleep 3600; done"
-
-# Giữ Mac không ngủ khi tắt màn hình
-tmux list-windows -t workers -F '#W' | grep -qx awake || \
-  tmux new-window -d -t workers: -n awake "caffeinate -is"
+# Phiên workers (kèm cửa sổ caffeinate giữ Mac không ngủ khi tắt màn hình), ở tmux server riêng với planner
+ensure_workers || echo "Không mở được phiên workers (đang chạy start.sh từ trong tmux?)"
 
 kick 1
 echo "Đã chạy. Dispatcher sẽ giao task Ready ngay."
-echo "Planner: tmux attach -t planner (mỗi dự án hoặc nhóm dự án một cửa sổ, Ctrl+B rồi số để chuyển)"
-echo "Worker:  tmux attach -t workers"
+echo "Planner: tmux -L $AHQ_TMUX_P attach -t planner (mỗi dự án hoặc nhóm dự án một cửa sổ, Ctrl+B rồi số để chuyển)"
+echo "Worker:  tmux -L $AHQ_TMUX_W attach -t workers"

@@ -7,10 +7,6 @@ source "$HQ/lib/common.sh"
 NAME="$1"
 [ -n "$NAME" ] || die "Dùng: planner-loop.sh <dự án | nhóm>"
 
-# Quyền của planner lấy từ template mỗi lần mở, để luật mới có hiệu lực mà không cần chạy lại install.sh
-sed "s#__HQ__#$HQ#g" "$HQ/templates/planner-settings.json" > "$HQ/state/planner-settings.json.tmp" \
-  && mv "$HQ/state/planner-settings.json.tmp" "$HQ/state/planner-settings.json"
-
 # Planner đọc code trong worktree riêng (chỉ đọc, ở nhánh chính mới nhất) của từng dự án,
 # để không đụng tới thư mục repo bạn đang code. planner_wt: worktree của dự án đang nạp.
 planner_wt() {
@@ -21,7 +17,8 @@ planner_wt() {
     || { echo "Không tạo được worktree planner của $PROJECT"; sleep 60; exit 1; }
 }
 
-ADD_DIRS=()
+# Thư mục planner được đọc ngoài thư mục hiện tại: agent-hq và worktree planner của từng dự án trong nhóm
+ADD_DIRS=("$HQ")
 if is_group "$NAME"; then
   # Nhóm: thư mục worktrees/planner-<nhóm>/ có mỗi dự án một thư mục con (symlink tới worktree planner của dự án đó)
   export AHQ_GROUP="$NAME"; unset AHQ_PROJECT
@@ -33,7 +30,7 @@ if is_group "$NAME"; then
     load_project "$p"
     planner_wt
     [ -e "$GDIR/$p" ] || ln -s "../planner-$p" "$GDIR/$p"
-    ADD_DIRS+=(--add-dir "$HQ/worktrees/planner-$p")
+    ADD_DIRS+=("$HQ/worktrees/planner-$p")
     MEMBERS="$MEMBERS
   - $p: thư mục ./$p (repo $REPO_DIR, nhánh chính $BASE_BRANCH${TEST_CMD:+, test: $TEST_CMD}).
     Lấy code mới nhất: git -C $p fetch -q origin && git -C $p checkout -q --detach origin/$BASE_BRANCH"
@@ -57,6 +54,14 @@ else
 - Thư mục hiện tại là worktree chỉ đọc của $BASE_BRANCH. Không sửa code ở đây: code do worker làm. Lấy code mới nhất: git fetch -q origin && git checkout -q --detach origin/$BASE_BRANCH"
 fi
 SIDF="$HQ/state/planner-$NAME.sid"
+
+# Quyền của planner lấy từ template mỗi lần mở, để luật mới có hiệu lực mà không cần chạy lại install.sh. Mỗi planner một
+# file. Thư mục cần đọc ghi vào permissions.additionalDirectories thay cho --add-dir: --add-dir làm Claude Code hỏi tin
+# tưởng thư mục mỗi lần mở, planner tự mở lại (sau khi tmux mất) thì đứng ở hộp thoại đó, Remote Control không bật.
+SETF="$HQ/state/planner-settings-$NAME.json"
+sed "s#__HQ__#$HQ#g" "$HQ/templates/planner-settings.json" \
+  | jq --args '.permissions.additionalDirectories = $ARGS.positional' "${ADD_DIRS[@]}" > "$SETF.tmp" \
+  && mv "$SETF.tmp" "$SETF" || { echo "Không tạo được $SETF"; sleep 60; exit 1; }
 
 SYS="$INTRO
 - Kế hoạch và quyết định đã chốt: $PLAN. Đọc khi bắt đầu, cập nhật sau mỗi quyết định.
@@ -94,7 +99,7 @@ while true; do
   # Remote Control: phiên hiện trên claude.ai/code và app Claude với tên planner-<dự án hoặc nhóm>
   RC=""; [ "${PLANNER_REMOTE_CONTROL:-1}" = 1 ] && RC="--remote-control planner-$NAME"
   claude $SESSION --name "planner-$NAME" $RC --model "$PLANNER_MODEL" --permission-mode auto \
-    --settings "$HQ/state/planner-settings.json" --add-dir "$HQ" ${ADD_DIRS[@]+"${ADD_DIRS[@]}"} \
+    --settings "$SETF" \
     --append-system-prompt "$SYS"
   RC_EXIT=$?
   # Thoát lỗi ngay khi đang resume -> session cũ hỏng hoặc không còn: lần sau tạo mới.
