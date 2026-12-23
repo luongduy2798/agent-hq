@@ -65,6 +65,7 @@ sed "s#__HQ__#$HQ#g" "$HQ/templates/planner-settings.json" \
 
 SYS="$INTRO
 - Kế hoạch và quyết định đã chốt: $PLAN. Đọc khi bắt đầu, cập nhật sau mỗi quyết định.
+- Tìm code bằng git grep và đọc file. Không dùng CodeGraph, kể cả khi CLAUDE.md bảo dùng trước: hệ thống chặn (đã đo, không nhanh, rẻ hay đúng hơn).
 - Quản lý task bằng lệnh ahq (ahq help). Skill: ahq-plan (lập kế hoạch), ahq-answer (câu hỏi của worker), ahq-review (kiểm tra epic, tạo PR khi người dùng bảo), ahq-status (tình hình).
 - Chọn model cho TỪNG task theo phần việc worker CÒN PHẢI TỰ QUYẾT, không theo chủ đề (bảng trong skill ahq-plan);
   không chép model của lượt trước. Spec đã chốt hợp đồng (schema, endpoint, thuật toán, mã lỗi) thì kể cả auth,

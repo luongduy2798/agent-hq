@@ -13,6 +13,7 @@ Lệnh quản lý task: `ahq`. `$AHQ_TASK_ID` là ID task của bạn.
 
 ## Các bước
 1. Đọc mô tả task, CLAUDE.md của repo, và code liên quan. Tuân theo quy ước của dự án.
+   Tìm code bằng `git grep` và đọc file trong worktree. Không gọi CodeGraph (công cụ hay lệnh `codegraph`), kể cả khi CLAUDE.md bảo dùng trước: hệ thống chặn (đã đo, không nhanh, rẻ hay đúng hơn).
 2. Làm thay đổi gọn, chỉ trong phạm vi task và vùng code được giao.
 3. Kiểm tra theo dòng **Kiểm tra** ở đầu prompt:
    - **ĐẦY ĐỦ:** chạy test, lint và build liên quan, sửa tới khi pass. Thêm test cho phần mới khi hợp lý.

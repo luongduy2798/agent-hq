@@ -32,6 +32,8 @@
       "Write(/__HQ__/plans/**)"
     ],
     "deny": [
+      "mcp__codegraph",
+      "Bash(codegraph *)",
       "Bash(gh pr merge*)",
       "Bash(git push --force *)",
       "Bash(git push -f *)",

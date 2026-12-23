@@ -54,6 +54,8 @@
       "Bash(ahq sync-projects*)",
       "Bash(ahq try*)",
       "Bash(ahq update*)",
+      "mcp__codegraph",
+      "Bash(codegraph *)",
       "Bash(gh pr *)",
       "Bash(git branch -D*)",
       "Bash(git checkout epic/*)",
