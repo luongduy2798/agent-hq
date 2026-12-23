@@ -66,6 +66,8 @@ const BOARD = [
 ];
 const CLOSED = ["Failed", "Cancelled"];
 const ALL_STATUSES = [...BOARD, ...CLOSED];
+/** Việc planner tự làm, không có worker chạy. */
+const PLANNER = "planner";
 const MODELS = ["", "haiku", "sonnet", "opus", "codex"];
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const DONE_LIMIT = 15;
@@ -118,6 +120,7 @@ function actualModel(model: string, m: MachineModels, runModel = "") {
 /** Nhãn ngắn trên thẻ: "Sonnet 5.5"; Codex ghi tên model (gpt-6-luna), màu nhãn cho biết là Codex. */
 function modelLabel(model: string, m: MachineModels, runModel = "") {
   if (!model) return "mặc định";
+  if (model === PLANNER) return "Planner";
   const actual = actualModel(model, m, runModel);
   if (isCodex(model)) return actual || "codex";
   return actual ? prettyModel(actual, m) : model;
@@ -135,6 +138,8 @@ function modelOptions(m: MachineModels, current: string, withDefault: boolean) {
   });
   for (const c of m.codex)
     options.push({ value: `codex/${c.slug}`, label: `codex · ${c.name}`, title: c.desc });
+  // Chỉ ở form task: khi trả lời worker thì không có lựa chọn này
+  if (withDefault) options.push({ value: PLANNER, label: "Planner tự làm (không giao worker)" });
   if (current && !options.some((o) => o.value === current))
     options.push({ value: current, label: modelLabel(current, m) });
   return options;
@@ -158,6 +163,8 @@ const ERRORS: Record<string, string> = {
   dependency_cycle: "Phụ thuộc tạo thành vòng lặp.",
   task_not_found: "Không tìm thấy task.",
   invalid_name: "Tên task không được trống.",
+  planner_task:
+    "Task này planner tự làm, không giao cho worker. Muốn giao thì mở task, chọn model khác trước.",
 };
 const message = (error: unknown) => {
   const code = error instanceof Error ? error.message : String(error);
@@ -247,7 +254,9 @@ function ModelBadge({ task }: { task: Task }) {
     <span
       className="model-badge"
       title={
-        task.model
+        task.model === PLANNER
+          ? "Planner tự làm, không giao cho worker"
+          : task.model
           ? `Model ${task.model}${actual && actual !== task.model ? ` → ${actual}` : ""}${
               task.run_model ? " (lần chạy gần nhất)" : ""
             }, mức suy luận ${task.effort || "mặc định"}`
@@ -629,7 +638,7 @@ function Drawer({
           </label>
           <label>
             Mức suy luận
-            <select value={draft.effort} onChange={set("effort")}>
+            <select value={draft.effort} onChange={set("effort")} disabled={draft.model === PLANNER}>
               {["", ...effortOptions(draft.model, models, draft.effort)].map((m) => (
                 <option key={m} value={m}>
                   {m || "mặc định"}

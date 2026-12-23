@@ -114,6 +114,8 @@ Mọi request `/api/*` cần một trong hai cách xác thực:
 
 Trạng thái: `Backlog`, `Waiting`, `Ready`, `In progress`, `Needs approval`, `Resume`, `Review`, `Done`, `Failed`, `Cancelled`. Dispatcher không động tới Backlog. Planner chuyển task từ Backlog thành task có spec rồi đặt Ready hoặc Waiting.
 
+Model: `haiku`, `sonnet`, `opus`, `codex`, `codex/<model>`, hoặc `planner` (việc planner tự làm, nhãn "Planner"): không có mức suy luận, chuyển sang Waiting, Ready, Resume thì trả lỗi 400 `planner_task`.
+
 ## Task từ Notion của team
 
 Board không import Notion. Task trên Notion không có phụ thuộc, spec hay model theo cấu trúc của agent-hq. Planner đọc task của bạn qua Notion MCP (connector Notion trong Claude Code), tự chia việc, đặt phụ thuộc và model, rồi tạo task bằng `ahq add` (link trang Notion ghi trong spec).

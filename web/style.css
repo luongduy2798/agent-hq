@@ -368,6 +368,10 @@ label {
   background: #3a2a1f;
   color: #f0b48f;
 }
+.model.m-planner {
+  background: #38300f;
+  color: #f0d675;
+}
 .model.m-default {
   background: #2d3138;
   color: var(--muted);

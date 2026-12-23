@@ -14,7 +14,11 @@ export const STATUSES = [
 ] as const;
 export type Status = (typeof STATUSES)[number];
 const CLOSED = new Set<string>(["Done", "Cancelled"]);
-const MODELS = ["", "haiku", "sonnet", "opus", "codex"];
+/** Việc planner tự làm: thẻ chỉ để theo dõi, không có worker chạy. */
+const PLANNER = "planner";
+/** Trạng thái mà dispatcher sẽ giao (hoặc sắp giao) cho worker. */
+const FOR_WORKER = new Set<string>(["Waiting", "Ready", "Resume"]);
+const MODELS = ["", "haiku", "sonnet", "opus", "codex", PLANNER];
 const EFFORTS = ["", "low", "medium", "high", "xhigh", "max", "ultra"];
 const AUTONOMY = ["Auto", "Ask first"];
 
@@ -95,7 +99,7 @@ function oneOf(value: unknown, field: string, options: readonly string[]) {
   return value;
 }
 
-/** Model của Claude, "codex" (model mặc định của Codex trên máy) hoặc "codex/<model>". */
+/** Model của Claude, "planner", "codex" (model mặc định của Codex trên máy) hoặc "codex/<model>". */
 const RUN_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,79}$/;
 export const CODEX_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function modelValue(value: unknown) {
@@ -123,6 +127,13 @@ function columns(body: Record<string, any>) {
   }
   if (out.name === "") throw new AppError("invalid_name");
   return out;
+}
+/** Task của planner không có mức suy luận và không được vào hàng chờ của worker. */
+function checkPlanner(values: Record<string, string | number>, current?: TaskRow) {
+  if ((values.model ?? current?.model) !== PLANNER) return;
+  if (FOR_WORKER.has(String(values.status ?? current?.status)))
+    throw new AppError("planner_task");
+  values.effort = "";
 }
 function blockedBy(value: unknown) {
   if (value === undefined) return undefined;
@@ -236,7 +247,9 @@ export function createTask(
   const values = columns(body);
   if (!values.name) throw new AppError("invalid_name");
   const deps = blockedBy(body.blocked_by) || [];
-  if (!values.status) values.status = deps.length ? "Waiting" : "Backlog";
+  if (!values.status)
+    values.status = deps.length && values.model !== PLANNER ? "Waiting" : "Backlog";
+  checkPlanner(values);
   const at = now();
   if (values.question) values.question_at = at;
   return transaction(env, () => {
@@ -274,6 +287,7 @@ export function updateTask(
     const current = row(env, id);
     if (expect && current.status !== expect)
       throw new AppError("status_conflict", 409);
+    checkPlanner(values, current);
     if (values.question !== undefined && values.question !== current.question) {
       values.question_at = now();
       if (values.escalated === undefined) values.escalated = 0;

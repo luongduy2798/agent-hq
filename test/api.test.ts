@@ -288,6 +288,36 @@ test("delete project: refuses busy, cancels or deletes tasks, web is forbidden",
   assert.equal(web.status, 403);
 });
 
+test("model planner: no effort, never enters the worker queue", async () => {
+  const env = await makeEnv();
+  const blocker = await agent(env, "POST", "/api/tasks", { name: "B", status: "Ready" });
+  const task = await agent(env, "POST", "/api/tasks", {
+    name: "P",
+    model: "planner",
+    effort: "low",
+    blocked_by: [blocker.body.id],
+  });
+  assert.equal(task.status, 201);
+  assert.equal(task.body.status, "Backlog");
+  assert.equal(task.body.effort, "");
+  const url = `/api/tasks/${task.body.id}`;
+  for (const status of ["Waiting", "Ready", "Resume"]) {
+    const moved = await agent(env, "PATCH", url, { status });
+    assert.equal(moved.status, 400);
+    assert.equal(moved.body.error, "planner_task");
+    assert.equal((await agent(env, "POST", "/api/tasks", { name: "X", model: "planner", status })).status, 400);
+  }
+  assert.equal((await agent(env, "PATCH", `/api/tasks/${blocker.body.id}`, { model: "planner" })).status, 400);
+  assert.equal((await agent(env, "PATCH", url, { status: "Done" })).body.status, "Done");
+  // Giao lại cho worker: đổi model cùng lúc với trạng thái
+  const given = await agent(env, "PATCH", url, { model: "sonnet", effort: "medium", status: "Ready" });
+  assert.equal(given.status, 200);
+  assert.equal(given.body.effort, "medium");
+  // Task đã Done bị gắn nhãn sai thì sửa lại được, mức suy luận tự xoá
+  await agent(env, "PATCH", url, { status: "Done" });
+  assert.equal((await agent(env, "PATCH", url, { model: "planner" })).body.effort, "");
+});
+
 test("models: codex/<model>, xhigh/ultra, run_model, list from the Mac, web is read-only", async () => {
   const env = await makeEnv();
   const task = await agent(env, "POST", "/api/tasks", { name: "C", model: "codex/gpt-6.2-sol", effort: "ultra" });
