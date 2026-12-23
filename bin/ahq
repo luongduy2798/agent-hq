@@ -14,9 +14,11 @@ ahq plan [--project P | --group G]      In đường dẫn file kế hoạch (t�
 ahq list [--project P | --all] [STATUS] Task đang mở của dự án hiện tại, hoặc của cả nhóm (--all: mọi dự án)
 ahq show ID                             Chi tiết task (ID: 12 hoặc T-12)
 ahq add --name "..." --spec "..." [--project P] [--epic epic/x] [--area "..."]
-       [--blocked-by ID,ID] [--model haiku|sonnet|opus|codex|codex/<model>] [--effort low|medium|high|xhigh|max|ultra]
+       [--blocked-by ID,ID] [--model haiku|sonnet|opus|codex|codex/<model>|planner] [--effort low|medium|high|xhigh|max|ultra]
        [--autonomy Auto|"Ask first"] [--status Backlog|Waiting|Ready]
-                                       Tạo task. Có --blocked-by thì mặc định Waiting, không thì Ready
+                                       Tạo task. Có --blocked-by thì mặc định Waiting, không thì Ready.
+                                       --model planner: việc planner tự làm, không giao worker; mặc định Backlog, xong thì
+                                       ahq status ID Done
 ahq update ID [--name|--spec|--area|--epic|--blocked-by|--model|--effort|--autonomy|--status ...]
 ahq status ID STATUS                    Đổi trạng thái
 ahq ask ID "câu hỏi"                    (worker) Ghi câu hỏi, chuyển Needs approval
@@ -598,6 +600,8 @@ case "$cmd" in
     [ -n "$PROJ_OPT" ] || { require_project ""; PROJ_OPT="$PROJECT"; }
     PROPS="$PROPS"$'\n'"$(kv project "$PROJ_OPT")"
     st="$STATUS_OPT"
+    # Việc planner tự làm: chỉ để theo dõi trên board, không vào hàng chờ của worker (board cũng chặn)
+    [ -z "$st" ] && [ "$(props_json | jq -r '.model // ""')" = planner ] && st="Backlog"
     [ -n "$st" ] || { [ -n "$BLOCKED" ] && st="Waiting" || st="Ready"; }
     PROPS="$PROPS"$'\n'"$(kv status "$st")"
     res=$(api POST tasks "$(props_json)") || exit 1

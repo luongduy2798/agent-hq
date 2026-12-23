@@ -119,7 +119,7 @@ Backlog ─(planner viết spec)─▶ Waiting ─(phụ thuộc Done)─▶ Rea
   - Log `logs/T-*` không đổi quá `LOG_KEEP_DAYS` ngày (mặc định 30) bị xóa; `logs/agent-hq.log` giữ 5000 dòng cuối.
   - Giữ lại để vẫn còn ngữ cảnh: task trên board (spec, câu hỏi, trả lời, lịch sử), commit squash trong nhánh chính ("T-n: tên" kèm tóm tắt), PR trên GitHub, file kế hoạch, `logs/T-<số>.log`, transcript của worker (`~/.claude/projects`). `ahq reject` một task đã dọn sẽ tạo lại worktree cùng đường dẫn nên worker vẫn resume được.
 - **Resume** chạy lại worker bằng `--resume <session>`, nên worker nhớ những gì đã làm. Planner có thể nâng model khi trả lời.
-- **Backlog** là task nháp (tạo trên web). Dispatcher không động tới.
+- **Backlog** là task nháp (tạo trên web) hoặc việc planner tự làm (model `planner`, nhãn "Planner" trên board). Dispatcher không động tới; board không cho chuyển task `planner` sang Waiting, Ready, Resume.
 - Dispatcher nhận task có điều kiện (`expect_status`): nếu bạn vừa kéo task sang cột khác trên web thì nó bỏ qua, không chạy trùng.
 - Câu hỏi chờ quá `ESCALATE_AFTER_MIN` phút mà chưa ai xử lý thì dispatcher tự báo Telegram.
 - Worker không được push, tạo hay merge PR, đụng vào nhánh epic, hay tự đổi trạng thái task ngoài `ahq finish/ask/fail` (chặn bằng `templates/worker-settings.json`). Việc ghép vào epic do script làm, có khóa repo nên nhiều worker xong cùng lúc không đụng nhau.

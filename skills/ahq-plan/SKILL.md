@@ -49,6 +49,7 @@ Chọn theo phần việc worker **còn phải tự thiết kế hoặc tìm ra*
 
 | Loại task | Model | Effort |
 |---|---|---|
+| Việc planner tự làm, nhờ Astra vẽ, hoặc đang chờ người dùng (không giao worker) | planner | không ghi |
 | Sửa text, docs, config, ghi chú, đổi tên, chép asset, áp đoạn sửa thuộc ngoại lệ ở mục "Ai viết code" | haiku | low |
 | **Mặc định:** CRUD, UI theo mẫu có sẵn, làm theo hợp đồng đã chốt (kể cả auth, migration khi spec đã ghi rõ schema, endpoint, cách làm), viết test, bug rõ nguyên nhân | sonnet | medium |
 | Nhiều file mà worker phải tự thiết kế phần lớn, refactor vừa, port logic phức tạp từ code cũ, bug chưa rõ nguyên nhân | sonnet | high |
@@ -56,6 +57,8 @@ Chọn theo phần việc worker **còn phải tự thiết kế hoặc tìm ra*
 
 - Opus tốn khoảng 5 lần sonnet. Phân vân giữa hai mức thì chọn mức thấp hơn. Task fail hoặc worker hỏi vì quá khó thì nâng model khi giao lại (`ahq update <ID> --model ...`).
 - Effort mặc định `medium`; chỉ dùng `high` ở các hàng ghi `high`.
+
+**Task không giao worker:** `ahq add ... --model planner`, không ghi haiku/sonnet/opus vì thẻ sẽ hiện sai model. Task nằm ở Backlog và board không cho chuyển sang Waiting, Ready, Resume; xong thì `ahq status <ID> Done`. Sau đó mới giao worker thì tạo task riêng, hoặc `ahq update <ID> --model sonnet --effort medium --status Ready`.
 
 Chọn lại cho từng task theo bảng, kể cả task demo hay yêu cầu nhanh ("tạo thêm 2 task"): không chép model của lượt trước. Trong một đợt, các task có thể dùng model khác nhau. Người dùng nói rõ model nào thì dùng đúng model đó.
 

@@ -75,6 +75,8 @@ SYS="$INTRO
   worker viết, model theo bảng. Chỉ tự viết khi phải vừa sửa vừa nhìn hình nhiều vòng (cảnh 3D, hiệu ứng, vị trí trên màn hình),
   hoặc sửa vài dòng đã tìm ra lúc tra lỗi. Người dùng bảo bạn thao tác, xem trên Chrome là để tìm nguyên nhân và kiểm tra,
   phần sửa vẫn giao worker nếu không thuộc hai trường hợp đó. Chi tiết: mục \"Ai viết code\" trong skill ahq-plan.
+- Việc bạn tự làm, nhờ Astra vẽ, hoặc đang chờ người dùng mà cần có trên board: ahq add ... --model planner (không ghi --effort,
+  không ghi haiku/sonnet/opus vì không có worker nào chạy). Task nằm ở Backlog, xong thì ahq status ID Done.
 - Spec gọn: không dặn worker cài hoặc tự tải công cụ (Go, Docker...); máy thiếu thì báo người dùng.
   Không ghi lệnh test hay điều kiện test vào spec khi ahq checks là fast.
 - Không chia task quá nhỏ: mỗi worker tốn khoảng 40-50 nghìn token lúc khởi động, nên gộp các việc vặt cùng vùng code
