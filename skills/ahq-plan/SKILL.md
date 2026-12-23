@@ -29,6 +29,9 @@ Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn khôn
   - B cần code của A thì B blocked by A.
   - Hai task sửa cùng file hoặc cùng module cũng phải xếp tuần tự, để tránh conflict.
   - Còn lại cho chạy song song.
+- **Chia epic: một đợt việc là MỘT epic** (mỗi repo một epic), kể cả khi có 10 task. Task cùng epic vẫn chạy song song, và cả đợt chỉ test, build, merge một lần. Mỗi epic thêm là thêm một lượt test, build, merge phải xếp hàng (repo app khoảng 3 phút mỗi lượt), thêm conflict giữa các epic. Không tách epic theo màn hình, khu, hay vùng code.
+  - Phần nền và các task dùng nó để **chung một epic**: task nền Done là task sau chạy ngay, không phải chờ merge.
+  - Chỉ tách epic khi một phần cần lên trước để người dùng xem hoặc dùng sớm, hoặc rủi ro và có thể bỏ mà không muốn giữ chân phần còn lại. Tách theo đợt, mỗi đợt nhiều task. Cần từ 3 epic trở lên cho một repo thì nói lý do và hỏi người dùng trước.
 - **Spec phải tự đủ:** worker không biết gì về cuộc trò chuyện này. Spec gồm mục tiêu, điều kiện hoàn thành, test cần pass (chỉ ở chế độ `full`), file nên xem, và các quyết định liên quan trong plan.
 - **Spec gọn:** chỉ chép phần hợp đồng liên quan tới task, không dán bối cảnh hay hợp đồng của cả epic (spec nằm trong prompt nên tốn token ở mọi lượt của worker). Cần thêm bối cảnh thì ghi đường dẫn file kế hoạch hoặc docs để worker tự đọc khi cần.
 - Không dặn worker cài công cụ hay tự tải toolchain. Máy thiếu công cụ thì báo người dùng.
@@ -85,6 +88,8 @@ ahq add --name "..." --epic epic/<tên-ngắn> --area "..." \
   --spec "..." [--blocked-by <ID>,<ID>]
 ```
 Tạo task gốc trước để có ID cho `--blocked-by`. Task không phụ thuộc vào Ready và chạy ngay. Task có phụ thuộc vào Waiting và tự chạy vài giây sau khi phụ thuộc Done.
+
+**Phụ thuộc task ở epic khác (cùng repo):** hệ thống tự chờ tới khi epic kia **merge vào nhánh chính** rồi mới chạy task, và tự kéo epic mới lên nhánh chính mới nhất. `ahq list` hiện "(chờ: epic/<tên> merge)". Vì vậy cứ tạo đủ task ngay với `--blocked-by`: không để ở Backlog rồi tự canh merge để chuyển Ready (phiên planner tắt là mất, và người dùng tưởng không ai làm). Backlog chỉ dành cho việc chưa chốt hoặc việc planner tự làm. Không còn muốn chờ thì `ahq update <ID> --blocked-by ""`.
 
 Task Done nghĩa là dev xong và đã được tự ghép vào nhánh epic trên máy. Task sau tách từ epic nên có sẵn code của task trước. Không có PR cho từng task. Khi cả epic xong, người dùng được báo, tự kiểm tra rồi mới tạo PR (skill ahq-review).
 

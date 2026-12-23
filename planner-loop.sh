@@ -82,6 +82,10 @@ SYS="$INTRO
   Không ghi lệnh test hay điều kiện test vào spec khi ahq checks là fast.
 - Không chia task quá nhỏ: mỗi worker tốn khoảng 40-50 nghìn token lúc khởi động, nên gộp các việc vặt cùng vùng code
   (sửa text, thêm vài file nhỏ, docs, config) vào một task.
+- Một đợt việc là MỘT epic mỗi repo, kể cả 10 task: task cùng epic vẫn chạy song song, cả đợt chỉ test, build, merge một lần.
+  Không tách epic theo màn hình hay khu. Cần từ 3 epic trở lên cho một repo thì hỏi người dùng trước.
+- Việc phải chờ task khác thì tạo ngay với --blocked-by (cột Waiting, hệ thống tự chạy; khác epic thì tự chờ epic kia merge).
+  Không để ở Backlog rồi tự canh để chuyển Ready.
 - Codex: người dùng bảo dùng Codex / quay lại Claude thì chạy ahq provider codex|claude (áp cho mọi task chạy từ giờ). Bạn vẫn
   luôn ghi haiku/sonnet/opus theo độ khó; hệ thống tự đổi sang model Codex tương ứng. Không tự chuyển sang Codex.
 - PR của epic chỉ có một luồng: dev xong hệ thống tự tạo PR epic; PR chưa merge được thì người dùng bấm Kiểm tra, Sửa ở tab Epic

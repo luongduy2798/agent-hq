@@ -1,6 +1,6 @@
 #!/bin/bash
 # Dispatcher: launchd chạy mỗi DISPATCH_INTERVAL giây. Không dùng model AI.
-#  1. Mở khóa task Waiting khi các task phụ thuộc đã Done
+#  1. Mở khóa task Waiting khi các task phụ thuộc đã Done (phụ thuộc ở epic khác cùng repo: chờ epic đó merge)
 #  2. Báo Telegram nếu câu hỏi chờ quá lâu chưa ai xử lý
 #  3. Chạy worker cho task Resume rồi Ready (tối đa MAX_WORKERS, chia lượt giữa các dự án)
 #  4. Dọn worktree (và nhánh task đã ghép vào epic) của task Done/Cancelled
@@ -11,6 +11,7 @@ HQ="$(cd "$(dirname "$0")" && pwd)"
 source "$HQ/lib/common.sh"
 [ -n "$AHQ_URL" ] || { log "Chưa có AHQ_URL"; exit 0; }
 export AHQ_ACTOR=dispatcher
+cd "$HQ" || exit 1   # kick chạy từ worktree của worker, có thể bị chính lượt này dọn mất
 
 # Ghi lại lượt này: state/dispatch.json cho app, và báo board để dashboard đếm ngược tới lượt sau.
 TRIGGER="${1:-manual}"
@@ -32,7 +33,7 @@ if [ ! -f "$HQ/state/paused" ]; then
   fi
   # Đang chuyển từ tmux cũ (socket mặc định, planner và worker chung một server): planner cũ còn thì không mở thêm
   # planner thứ hai ở server mới (hai planner cùng resume một session)
-  if ! tmux_p has-session -t planner 2>/dev/null && ! tmux has-session -t planner 2>/dev/null; then
+  if ! tmux_p has-session -t planner 2>/dev/null && ! tmux -L default has-session -t planner 2>/dev/null; then
     sync_planner_windows --create >/dev/null && log "tmux planner bị mất: mở lại planner"
   fi
   if ! tmux_w has-session -t workers 2>/dev/null; then
@@ -61,10 +62,14 @@ AGAIN="$HQ/state/dispatch.again"
 find "$HQ/state" -maxdepth 1 -name dispatch.lock -mmin +15 -exec rmdir {} \; 2>/dev/null
 # Lượt khác đang chạy: để lại cờ, lượt đó sẽ chạy thêm một vòng khi xong
 mkdir "$LOCK" 2>/dev/null || { touch "$AGAIN"; exit 0; }
-trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+# Khóa repo đang bận thì bỏ qua việc dọn, lượt sau làm: dispatcher đứng chờ thì không mở được worker mới
+REPO_LOCK_MAX=10
+ROUND=$(mktemp -d "$HQ/state/round.XXXXXX")
+# Có lượt gọi tới đúng lúc lượt này đã qua vòng kiểm tra cuối: gọi lại ngay, không để task chờ tới lượt launchd sau
+trap 'rmdir "$LOCK" 2>/dev/null; rm -rf "${ROUND:?}"; [ -f "$AGAIN" ] && kick 1' EXIT
 
 for round in 1 2 3; do
-rm -f "$AGAIN"
+rm -f "$AGAIN"; rm -f "${ROUND:?}"/*
 
 WS="workers"
 # Chưa có phiên workers mà lượt này đang ở trong tmux (vd kick từ planner): chờ lượt launchd sau mở phiên
@@ -76,8 +81,34 @@ has_window() { worker_windows | grep -qx "$1"; }
 # deps_done TASK_JSON -> 0 nếu mọi task trong blocked_by đã Done (board tính sẵn)
 deps_done() { [ "$(printf '%s' "$1" | jq -r '.deps_done')" = "true" ]; }
 
+# deps_merged TASK_JSON -> 0 nếu mọi epic khác (cùng repo) mà task phụ thuộc vào đã merge vào nhánh chính; 1 nếu còn phải
+# chờ (ghi tên epic ở state/<task>.waitmerge cho ahq list); 2 nếu chưa biết (board hoặc git lỗi), lượt sau thử lại.
+# Kết quả từng epic giữ trong $ROUND để nhiều task chờ chung một epic chỉ kiểm tra (fetch, gọi GitHub) một lần mỗi vòng.
+deps_merged() (
+  key="T-$(printf '%s' "$1" | jq -r '.id')"; wait="$HQ/state/$key.waitmerge"
+  proj=$(printf '%s' "$1" | prop project)
+  [ -n "$(printf '%s' "$1" | jq -r '.blocked_by[]?')" ] && project_names | grep -qxF "$proj" || exit 0
+  epics=$(cross_epics "$1") || exit 2
+  [ -z "$epics" ] || load_project "$proj"
+  for e in $epics; do
+    c="$ROUND/$PROJECT.$e"
+    if [ ! -f "$c" ]; then
+      if epic_merged "$e"; then echo 1 > "$c"; else
+        [ -f "$ROUND/fetch.$PROJECT" ] || { fetch_base; touch "$ROUND/fetch.$PROJECT"; }
+        if epic_merged "$e"; then echo 1 > "$c"; else echo 0 > "$c"; fi
+      fi
+    fi
+    [ "$(cat "$c")" = 1 ] && continue
+    [ "$(cat "$wait" 2>/dev/null)" = "epic/$e" ] || { echo "epic/$e" > "$wait"; log "$key chờ epic/$e merge vào $BASE_BRANCH"; }
+    exit 1
+  done
+  rm -f "$wait"
+)
+
 # 1. Mở khóa task Waiting
-query_status Waiting | jq -r '.[] | select(.deps_done) | .id' | while IFS= read -r id; do
+query_status Waiting | jq -c '.[] | select(.deps_done)' | while IFS= read -r page; do
+  deps_merged "$page" || continue
+  id=$(printf '%s' "$page" | jq -r '.id')
   set_status "$id" Ready Waiting && log "$(task_key "$id") Waiting -> Ready"
 done
 
@@ -150,6 +181,11 @@ for st in Resume Ready; do
     if [ "$st" = "Ready" ] && ! deps_done "$page"; then
       set_status "$id" Waiting Ready && log "$(task_key "$id") còn phụ thuộc -> Waiting"
       continue
+    fi
+    if [ "$st" = "Ready" ]; then
+      deps_merged "$page"; rc=$?
+      [ "$rc" = 1 ] && set_status "$id" Waiting Ready && log "$(task_key "$id") phụ thuộc chưa merge -> Waiting"
+      [ "$rc" = 0 ] || continue
     fi
     if [ "$st" = "Resume" ]; then launch "$id" resume Resume; else launch "$id" new Ready; fi
   done

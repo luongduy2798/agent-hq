@@ -127,8 +127,10 @@ PLIST
   for i in $(seq 1 30); do tmux -L "$sock" list-sessions >/dev/null 2>&1 && return 0; sleep 0.2; done
   return 1
 }
-# worker_windows: tên các cửa sổ của phiên workers, gồm cả tmux cũ (socket mặc định) còn chạy worker từ trước khi tách
-worker_windows() { { tmux_w list-windows -t workers -F '#W'; tmux list-windows -t workers -F '#W'; } 2>/dev/null; }
+# worker_windows: tên các cửa sổ của phiên workers, gồm cả tmux cũ (socket mặc định) còn chạy worker từ trước khi tách.
+# Phải ghi rõ -L default: trong tmux (lượt launchd chạy qua run-shell, kick từ cửa sổ worker) thì "tmux" trống là chính
+# server workers, mỗi worker bị đếm hai lần và dispatcher tưởng hết chỗ khi mới có 3 worker.
+worker_windows() { { tmux_w list-windows -t workers -F '#W'; tmux -L default list-windows -t workers -F '#W'; } 2>/dev/null; }
 # ensure_workers: có phiên tmux "workers" (kèm cửa sổ giữ Mac thức), trong server workers do launchd chạy.
 ensure_workers() {
   if ! tmux_w has-session -t workers 2>/dev/null; then
@@ -243,22 +245,32 @@ set_status() {
 # ---------- Git trên máy: khóa repo, epic, ghép task ----------
 # macOS không có flock: khóa bằng mkdir, ghi PID chủ khóa để gỡ khóa của tiến trình đã chết.
 # Mọi thao tác ghi lên repo (fetch, tạo nhánh, worktree add/remove, merge) chạy trong khóa.
-REPO_LOCK_DEPTH=0
-repo_lock() {
-  local dir="$HQ/state/lock-$PROJECT" i=0 owner
-  if [ "$REPO_LOCK_DEPTH" -gt 0 ]; then REPO_LOCK_DEPTH=$((REPO_LOCK_DEPTH + 1)); return 0; fi
+# Khóa repo chỉ giữ vài giây. Push PR chạy hook test, build mất vài phút nên KHÔNG giữ khóa repo mà dùng hai khóa riêng:
+#   pushlock-<dự án>: mỗi lúc một lượt push (không chạy nhiều bộ test cùng lúc)
+#   epiclock-<dự án>-<epic>: worktree của epic đang được test, chưa được ghép thêm task hay dọn
+# Luôn lấy theo thứ tự pushlock, epiclock, khóa repo để không chờ vòng tròn.
+# take_lock TÊN SỐ_LẦN_THỬ MÔ_TẢ (mỗi lần 0,5 giây); drop_lock TÊN (chỉ gỡ khóa của chính tiến trình này)
+take_lock() {
+  local dir="$HQ/state/$1" i=0 owner
   until mkdir "$dir" 2>/dev/null; do
     owner=$(cat "$dir/pid" 2>/dev/null)
     if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
       rm -rf "$dir"; continue
     fi
     # Thư mục khóa không có PID (vừa tạo, hoặc hỏng) quá 10 phút thì gỡ
-    [ -z "$owner" ] && find "$HQ/state" -maxdepth 1 -name "lock-$PROJECT" -mmin +10 -exec rm -rf {} + 2>/dev/null
+    [ -z "$owner" ] && find "$HQ/state" -maxdepth 1 -name "$1" -mmin +10 -exec rm -rf {} + 2>/dev/null
     i=$((i + 1))
-    [ "$i" -ge 240 ] && { echo "Chờ khóa repo $PROJECT quá 2 phút" >&2; return 1; }
+    [ "$i" -ge "$2" ] && { echo "Chờ $3 quá $(( $2 / 2 )) giây" >&2; return 1; }
     sleep 0.5
   done
   echo $$ > "$dir/pid"
+}
+drop_lock() { [ "$(cat "$HQ/state/$1/pid" 2>/dev/null)" = "$$" ] && rm -rf "$HQ/state/${1:?}"; return 0; }
+REPO_LOCK_DEPTH=0
+repo_lock() {
+  if [ "$REPO_LOCK_DEPTH" -gt 0 ]; then REPO_LOCK_DEPTH=$((REPO_LOCK_DEPTH + 1)); return 0; fi
+  # REPO_LOCK_MAX: dispatcher đặt thấp để không đứng chờ (việc dọn để lượt sau). Mặc định 10 phút.
+  take_lock "lock-$PROJECT" "${REPO_LOCK_MAX:-1200}" "khóa repo $PROJECT" || return 1
   REPO_LOCK_DEPTH=1
 }
 repo_unlock() {
@@ -349,6 +361,62 @@ ensure_epic() {
   repo_unlock
 }
 
+# ---------- Phụ thuộc giữa hai epic của cùng một repo ----------
+# Task cùng epic: phụ thuộc Done là đủ (code đã ghép vào nhánh epic trên máy). Khác epic: nhánh của task tách từ epic
+# khác nên chỉ có code kia sau khi epic kia MERGE vào nhánh chính. Khác dự án: Done là đủ (chỉ đọc repo kia).
+# cross_epics TASK_JSON: tên các epic khác, cùng dự án, mà task phụ thuộc vào (mỗi dòng một tên). Trả 1 nếu không đọc được board.
+cross_epics() {
+  local proj epic d dep e seen=" "
+  proj=$(printf '%s' "$1" | prop project); epic=$(printf '%s' "$1" | prop epic); epic="${epic#epic/}"
+  for d in $(printf '%s' "$1" | jq -r '.blocked_by[]?'); do
+    dep=$(get_task "$d" 2>/dev/null) && [ -n "$dep" ] || return 1
+    [ "$(printf '%s' "$dep" | prop project)" = "$proj" ] || continue
+    e=$(printf '%s' "$dep" | prop epic); e="${e#epic/}"
+    case "$e" in ''|"$epic"|*[!A-Za-z0-9._-]*) continue ;; esac
+    case "$seen" in *" $e "*) continue ;; esac
+    seen="$seen$e "; echo "$e"
+  done
+}
+# tip_in_base COMMIT: nội dung các file mà commit đó sửa đã giống hệt trên origin/<nhánh chính> (merge tay, squash...).
+# Trả 2 nếu git lỗi.
+tip_in_base() {
+  local files
+  files=$(git -C "$REPO_DIR" diff --name-only "origin/$BASE_BRANCH...$1" 2>/dev/null) || return 2
+  [ -n "$files" ] || return 0
+  git -C "$REPO_DIR" diff --name-only -z "origin/$BASE_BRANCH...$1" \
+    | xargs -0 git -C "$REPO_DIR" diff --quiet "origin/$BASE_BRANCH" "$1" -- || return 1
+}
+# fetch_base: lấy nhánh chính mới nhất. Không giữ khóa repo (chỉ đổi origin/<nhánh chính>), tối đa 30 giây.
+fetch_base() { perl -e 'alarm 30; exec @ARGV' git -C "$REPO_DIR" fetch -q origin "$BASE_BRANCH" 2>/dev/null; }
+# epic_merged TÊN: code của epic (dự án đang nạp) đã vào origin/<nhánh chính>. Không còn nhánh epic = đã merge và được dọn.
+epic_merged() {
+  local head="epic/$1" ref tip
+  git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1 || return 1
+  if git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$head"; then ref="refs/heads/$head"
+  elif git -C "$REPO_DIR" show-ref --verify -q "refs/remotes/origin/$head"; then ref="refs/remotes/origin/$head"
+  else return 0; fi
+  tip=$(git -C "$REPO_DIR" rev-parse "$ref" 2>/dev/null) || return 1
+  git -C "$REPO_DIR" merge-base --is-ancestor "$tip" "origin/$BASE_BRANCH" 2>/dev/null && return 0
+  tip_in_base "$tip" && return 0
+  # Squash rồi nhánh chính sửa tiếp cùng file: hỏi GitHub có PR đã merge đúng commit này không
+  (cd "$REPO_DIR" && perl -e 'alarm 30; exec @ARGV' gh pr list --head "$head" --state merged --json headRefOid -q '.[].headRefOid' 2>/dev/null) | grep -qx "$tip"
+}
+# sync_epic_base TÊN: epic tạo trước khi epic kia merge thì đang đứng trên nhánh chính cũ. Epic chưa có commit riêng: kéo
+# lên nhánh chính mới nhất. Trả 1 nếu epic đã có commit riêng (task phải tự ghép nhánh chính vào), 2 nếu git lỗi.
+sync_epic_base() {
+  local name="${1#epic/}" wt rc=0
+  wt=$(epic_wt "$name")
+  repo_lock || return 2
+  fetch_base || { repo_unlock; return 2; }
+  if ! git -C "$REPO_DIR" merge-base --is-ancestor "origin/$BASE_BRANCH" "epic/$name"; then
+    if git -C "$REPO_DIR" merge-base --is-ancestor "epic/$name" "origin/$BASE_BRANCH"; then
+      git -C "$wt" merge -q --ff-only "origin/$BASE_BRANCH" >/dev/null 2>&1 && log "[$PROJECT] kéo epic/$name lên $BASE_BRANCH mới nhất" || rc=2
+    else rc=1; fi
+  fi
+  repo_unlock
+  return $rc
+}
+
 # cleanup_task KEY STATUS BRANCH EPIC: xóa worktree của task, và nhánh task nếu đã squash vào epic.
 # Task không có epic giữ nhánh (đó là kết quả). Chỉ xóa đánh dấu khi đã dọn sạch, lỗi thì lượt sau thử lại.
 # Transcript của worker (~/.claude/projects/...-worktrees-T-n) vẫn giữ: ahq reject tạo lại worktree cùng đường dẫn và resume được.
@@ -371,7 +439,7 @@ cleanup_task() {
     log "$key dọn chưa xong, lượt sau thử lại: $(printf '%s' "$err" | tr '\n' ' ' | cut -c1-300)"
     return 1
   fi
-  rm -f "$HQ/state/$key.id" "$HQ/state/$key.summary" "$HQ/state/$key.conflicts" "$HQ/state/$key.hookfail" "$HQ/state/$key.runner" "$HQ/state/$key.pid" "$HQ/state/$key.orphan"
+  rm -f "$HQ/state/$key.id" "$HQ/state/$key.summary" "$HQ/state/$key.conflicts" "$HQ/state/$key.hookfail" "$HQ/state/$key.runner" "$HQ/state/$key.pid" "$HQ/state/$key.orphan" "$HQ/state/$key.waitmerge" "$HQ/state/$key.syncbase"
   log "$key dọn worktree ($st)"
 }
 
@@ -466,14 +534,33 @@ $errs")" "$(kv status Resume)"
   log "$key hook chặn ghép vào epic/$ename (lần $n)"
 }
 
-# merge_into_epic ID: squash-merge nhánh task vào epic/<x> trên máy và tự đổi trạng thái task.
-# Trả 0 khi Done, 2 khi trả về worker hoặc cần người xem, 1 khi lỗi.
+# merge_into_epic ID: chờ epic đẩy PR xong (nếu đang đẩy) rồi ghép. Planner đổi epic của task trong lúc chờ thì lấy lại khóa.
 merge_into_epic() {
+  local task epic rc=9 n=0 lk
+  while [ "$rc" = 9 ] && [ "$n" -lt 3 ]; do
+    n=$((n + 1)); lk=""
+    task=$(get_task "$1") || return 1
+    epic=$(printf '%s' "$task" | prop epic)
+    load_project "$(printf '%s' "$task" | prop project)"
+    if [ -n "$epic" ]; then
+      lk="epiclock-$PROJECT-${epic#epic/}"
+      take_lock "$lk" 1800 "$epic đẩy PR xong" || return 1
+    fi
+    merge_into_epic_run "$1" "$epic"; rc=$?
+    [ -z "$lk" ] || drop_lock "$lk"
+  done
+  [ "$rc" = 9 ] && rc=1
+  return $rc
+}
+# merge_into_epic_run ID EPIC_ĐANG_KHÓA: squash-merge nhánh task vào epic/<x> trên máy và tự đổi trạng thái task.
+# Trả 0 khi Done, 2 khi trả về worker hoặc cần người xem, 1 khi lỗi, 9 khi task vừa bị đổi sang epic khác.
+merge_into_epic_run() {
   local id key task name epic branch proj ename wt twt summary sha n err
   id=$(norm_id "$1"); key=$(task_key "$id")
   task=$(get_task "$id") || return 1
   name=$(printf '%s' "$task" | prop name)
   epic=$(printf '%s' "$task" | prop epic)
+  [ "$epic" = "$2" ] || return 9
   branch=$(printf '%s' "$task" | prop branch)
   proj=$(printf '%s' "$task" | prop project)
   load_project "$proj"

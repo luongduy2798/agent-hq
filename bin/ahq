@@ -207,6 +207,7 @@ epic_merge_try() {
       notify "🔀 [$PROJECT] Đã tự merge PR #$num ($head) vào $BASE_BRANCH. $url"
       rm -f "$st.autofix"
       rmdir "$HQ/state/prs-$PROJECT.lock" 2>/dev/null; refresh_prs
+      kick   # task ở epic khác đang chờ epic này merge thì chạy ngay
       return 0
     fi
     echo "gh pr merge thất bại: $out"
@@ -355,9 +356,15 @@ refresh_prs() {
 }
 
 print_rows() { # stdin: JSON array các task
-  jq -r '.[] | [
+  local f w='{}'
+  # Task phụ thuộc đã Done nhưng epic của nó chưa merge (dispatcher ghi state/<task>.waitmerge)
+  for f in "$HQ"/state/T-*.waitmerge; do
+    [ -f "$f" ] && w=$(printf '%s' "$w" | jq -c --arg k "$(basename "$f" .waitmerge)" --arg v "$(cat "$f")" '.[$k] = $v')
+  done
+  jq -r --argjson w "$w" '.[] | [
       .key, .status, (if .project == "" then "-" else .project end), .epic, .name,
-      (if .deps_done then "" else (.blocked_by | map("T-" + tostring) | join(",")) end)
+      (if .deps_done | not then (.blocked_by | map("T-" + tostring) | join(","))
+       elif .status == "Waiting" and $w[.key] then $w[.key] + " merge" else "" end)
     ] | @tsv' \
   | awk -F'\t' '{printf "%-7s %-15s %-10s %-22s %s", $1, $2, $3, $4, $5; if ($6!="") printf "  (chờ: %s)", $6; printf "\n"}'
 }
@@ -396,13 +403,16 @@ cleanup_epic() {
   local lock="$HQ/state/cleanup-$PROJECT-$1.lock" rc
   find "$HQ/state" -maxdepth 1 -name "cleanup-$PROJECT-$1.lock" -mmin +10 -exec rmdir {} \; 2>/dev/null
   mkdir "$lock" 2>/dev/null || { echo "epic/$1: bỏ qua, đang được dọn ở lượt khác"; return 0; }
-  cleanup_epic_run "$@"; rc=$?
+  if take_lock "epiclock-$PROJECT-$1" 2 "epic/$1" 2>/dev/null; then
+    cleanup_epic_run "$@"; rc=$?
+    drop_lock "epiclock-$PROJECT-$1"
+  else echo "epic/$1: bỏ qua, đang đẩy PR hoặc ghép task"; rc=0; fi
   rmdir "$lock" 2>/dev/null
   return $rc
 }
 
 cleanup_epic_run() {
-  local name="$1" tasks="$2" dry="$3" head="epic/$1" wt tip ref open prs openpr merged files remote dels urls list plan left t b wl
+  local name="$1" tasks="$2" dry="$3" head="epic/$1" wt tip ref open prs openpr merged remote dels urls list plan left t b wl
   wt=$(epic_wt "$name")
   open=$(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "Cancelled") | .key] | join(", ")')
   [ -z "$open" ] || { echo "$head: bỏ qua, còn task chưa xong ($open)"; return 0; }
@@ -428,12 +438,8 @@ cleanup_epic_run() {
     [ -n "$(printf '%s' "${prs:-[]}" | jq -r --arg t "$tip" '.[] | select(.state == "MERGED" and .headRefOid == $t) | .url')" ] && merged=true
     if ! $merged; then
       # Không có PR khớp (merge tay, AUTO_PR=0...): so nội dung các file epic đã sửa với nhánh chính
-      files=$(git -C "$REPO_DIR" diff --name-only "origin/$BASE_BRANCH...$tip") \
-        || { echo "$head: lỗi, không so được với origin/$BASE_BRANCH"; return 1; }
-      if [ -z "$files" ] || git -C "$REPO_DIR" diff --name-only -z "origin/$BASE_BRANCH...$tip" \
-           | xargs -0 git -C "$REPO_DIR" diff --quiet "origin/$BASE_BRANCH" "$tip" -- ; then
-        merged=true
-      fi
+      tip_in_base "$tip"
+      case $? in 0) merged=true ;; 2) echo "$head: lỗi, không so được với origin/$BASE_BRANCH"; return 1 ;; esac
     fi
     $merged || { echo "$head: bỏ qua, còn thay đổi chưa vào $BASE_BRANCH"; return 0; }
   fi
@@ -499,9 +505,17 @@ cleanup_epic_run() {
       "${urls:+ PR: $urls.}" "$list" >> "$plan"
   fi
   log "[$PROJECT] dọn $head (đã merge)"
+  kick   # task ở epic khác đang chờ epic này merge thì chạy ngay (kể cả khi người dùng tự merge trên GitHub)
   echo "$head: đã dọn${dels:+ (xóa trên origin:$dels)}"
 }
 
+# Lệnh chạy vài phút (push kèm test, build; chờ CI rồi merge): tách sang phiên riêng (setsid). Cửa sổ worker đóng thì macOS
+# gửi SIGHUP cho mọi tiến trình của cửa sổ; nohup và trap không đủ vì git tự bắt lại SIGHUP rồi chết im lặng giữa lượt push.
+# Gõ tay trong Terminal thì setsid không có tác dụng (tiến trình đứng đầu nhóm), Ctrl+C vẫn dừng được.
+case "$1" in pr|epic-merge|_auto-merge|cleanup)
+  if [ -z "$AHQ_SID" ]; then export AHQ_SID=1; exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 1' /bin/bash "$0" "$@"; fi ;;
+esac
+unset AHQ_SID
 cmd="$1"; [ $# -gt 0 ] && shift
 case "$cmd" in
   projects)
@@ -613,8 +627,9 @@ case "$cmd" in
     parse_fields "$@"
     [ -n "$PROJ_OPT" ] && PROPS="$PROPS"$'\n'"$(kv project "$PROJ_OPT")"
     [ -n "$STATUS_OPT" ] && PROPS="$PROPS"$'\n'"$(kv status "$STATUS_OPT")"
-    update_task "$id" "$(props_json)" && echo "Đã cập nhật $(task_key "$id")"
-    [ -n "$STATUS_OPT" ] && kick ;;
+    update_task "$id" "$(props_json)" || exit 1
+    echo "Đã cập nhật $(task_key "$id")"
+    [ -z "$STATUS_OPT" ] || kick ;;
 
   status)
     [ -n "$2" ] || die "Dùng: ahq status ID STATUS"
@@ -783,14 +798,31 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
         tasks=$(printf '%s' "$tasks" | jq -c --arg e "$head" '[.[] | select(.epic == $e)]') ;;
     esac
     [ -n "$head" ] || die "Không rõ nhánh cần tạo PR"
-    repo_lock || exit 1
-    trap repo_unlock EXIT
+    prrun=""; tmpwt=""
+    pr_exit() {
+      repo_unlock
+      [ -n "$tmpwt" ] && git -C "$REPO_DIR" worktree remove --force "$tmpwt" 2>/dev/null
+      [ -n "$prrun" ] && [ "$(cat "$prrun" 2>/dev/null)" = "$$" ] && rm -f "$prrun"
+      [ -n "$name" ] && drop_lock "epiclock-$PROJECT-$name"
+      drop_lock "pushlock-$PROJECT"
+    }
+    trap pr_exit EXIT
     # Đánh dấu epic đang tạo hoặc cập nhật PR (push chạy hook test, build có thể mất vài phút): tab Epic hiện
     # "đang tạo PR" và ẩn nút Tạo PR thay vì "chưa có PR". Ghi pid để app bỏ qua file sót khi lệnh bị giết.
     if [ -n "$name" ]; then
-      prrun="$(epic_state "$name").pr-running"; echo "$$" > "$prrun"
-      trap 'rm -f "$prrun"; repo_unlock' EXIT
+      prrun="$(epic_state "$name").pr-running"
+      rpid=$(cat "$prrun" 2>/dev/null); [ -n "$rpid" ] && kill -0 "$rpid" 2>/dev/null || echo "$$" > "$prrun"
     fi
+    # Mỗi dự án đẩy một PR một lúc: epic tới sau xếp hàng ở đây (tối đa 1 giờ), không chặn worker và dispatcher
+    take_lock "pushlock-$PROJECT" 7200 "PR khác của $PROJECT đẩy xong" || exit 1
+    if [ -n "$name" ]; then
+      echo "$$" > "$prrun"
+      take_lock "epiclock-$PROJECT-$name" 1200 "epic/$name" || exit 1
+      # Đọc lại task: trong lúc xếp hàng có thể có task mới xong
+      tasks=$(api GET "tasks?project=$(uri "$PROJECT")") || exit 1
+      tasks=$(printf '%s' "$tasks" | jq -c --arg e "$head" '[.[] | select(.epic == $e)]')
+    fi
+    repo_lock || exit 1
     url=$(cd "$REPO_DIR" && gh pr list --head "$head" --state open --json url -q '.[0].url // ""') \
       || die "Không gọi được gh (kiểm tra: gh auth status)"
     if [ -n "$name" ]; then
@@ -815,7 +847,7 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
     # Epic: push từ worktree epic, để hook git của repo (vd husky chạy test, build) kiểm tra đúng code epic,
     # không phụ thuộc thư mục repo chính đang ở nhánh hay commit nào
     # Task không có epic: push từ worktree của task, đã dọn thì từ một worktree tạm ở đầu nhánh task
-    pushdir="$REPO_DIR"; tmpwt=""
+    pushdir="$REPO_DIR"
     if [ -n "$name" ]; then
       wt=$(epic_wt "$name")
       [ -d "$wt" ] || ensure_epic "$name" || exit 1
@@ -825,9 +857,11 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
       if [ ! -d "$pushdir" ] || [ "$(git -C "$pushdir" rev-parse HEAD 2>/dev/null)" != "$(git -C "$REPO_DIR" rev-parse "$head")" ]; then
         tmpwt="$HQ/worktrees/push-$$"; pushdir="$tmpwt"
         git -C "$REPO_DIR" worktree add -q --detach "$tmpwt" "$head" || die "Không tạo được worktree tạm để push $head"
-        trap 'git -C "$REPO_DIR" worktree remove --force "$tmpwt" 2>/dev/null; repo_unlock' EXIT
       fi
     fi
+    # Từ đây tới lúc push xong mất vài phút (cài thư viện, hook test, build): nhả khóa repo để task khác chạy và ghép
+    psha=$(git -C "$REPO_DIR" rev-parse "refs/heads/$head") || die "Không đọc được $head"
+    repo_unlock
     # Ổ đĩa đầy thì hook (test, build) chắc chắn lỗi ENOSPC: báo rõ ngay, không chạy build mất vài phút
     if disk_low; then
       pout="Ổ đĩa đầy (No space left on device): còn $(disk_free_mb) MB trống, cần trên $DISK_MIN_MB MB để chạy test, build trước khi push. Dọn đĩa rồi bấm Thử lại."
@@ -835,7 +869,9 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
       die "$pout"
     fi
     prep_node_modules "$pushdir" || die "Không chuẩn bị được node_modules cho hook git trong $pushdir"
-    if ! pout=$(git -C "$pushdir" push -q -u origin "refs/heads/$head:refs/heads/$head" 2>&1); then
+    # GitHub đã có đúng commit này (lượt trước vừa đẩy): không push lại, hook sẽ chạy lại cả bộ test cho cùng một code
+    if [ "$(git -C "$REPO_DIR" ls-remote origin "refs/heads/$head" 2>/dev/null | cut -f1)" = "$psha" ]; then pout=""
+    elif ! pout=$(git -C "$pushdir" push -q origin "$psha:refs/heads/$head" 2>&1); then
       printf '%s\n' "$pout"
       # Lưu lý do để tab Epic hiện "lỗi tạo PR" và nút Sửa tạo task theo đúng log này
       [ -n "$name" ] && printf '%s\n' "$pout" | tail -n 60 > "$(epic_state "$name").pr-error"
@@ -843,6 +879,8 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
     fi
     [ -n "$pout" ] && printf '%s\n' "$pout" | grep -v '^remote:' | grep -v '^hint:' | grep -v '^ ' >&2
     [ -n "$name" ] && rm -f "$(epic_state "$name").pr-error"
+    # Đặt upstream (ghi .git/config) trong khóa repo, không dùng push -u: push chạy ngoài khóa
+    repo_lock && { git -C "$REPO_DIR" branch -q --set-upstream-to="origin/$head" "$head" >/dev/null 2>&1; repo_unlock; }
     # Task của PR này: đã Done, chưa gắn PR nào (hoặc gắn chính PR đang mở)
     mine='[.[] | select(.status == "Done") | select((.pr // "") == "" or .pr == $u)]'
     body="Tạo tự động bởi agent-hq. Không tự merge: bạn merge khi muốn.
@@ -1088,6 +1126,8 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
     fi
     # Worktree trong agent-hq của repo này (planner, epic, task)
     if [ -n "$repo" ] && git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+      take_lock "pushlock-$PROJECT" 1200 "PR của $PROJECT đẩy xong" || exit 1
+      trap 'drop_lock "pushlock-$PROJECT"' EXIT
       repo_lock || exit 1
       # Đang thử epic ở repo chính thì đưa repo về nhánh cũ nếu sạch
       prev=$(try_get prev)

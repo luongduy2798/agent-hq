@@ -80,6 +80,14 @@ if [ -n "$EPIC" ]; then
 else
   FROM="origin/$BASE_BRANCH"
 fi
+# Task phụ thuộc epic khác đã merge: epic này có thể được tạo từ trước đó. Kéo epic lên nhánh chính mới; epic đã có commit
+# riêng thì ghép nhánh chính vào nhánh task, như task giải conflict (dòng "Đồng bộ nhánh chính" trong spec).
+SYNC_FILE="$HQ/state/$KEY.syncbase"
+if [ -n "$EPIC" ] && [ ! -d "$WT" ] && [ -n "$(cross_epics "$page")" ]; then
+  sync_epic_base "$EPIC"
+  case $? in 1) echo "origin/$BASE_BRANCH" > "$SYNC_FILE" ;; 2) fail_task "Không cập nhật được $EPIC theo $BASE_BRANCH" ;; esac
+fi
+sync_ref() { { printf '%s\n' "$SPEC" | sed -n 's/^Đồng bộ nhánh chính: *\(origin\/[^ ]*\).*/\1/p'; cat "$SYNC_FILE" 2>/dev/null; } | head -n1; }
 if [ ! -d "$WT" ]; then
   repo_lock || fail_task "Không lấy được khóa repo"
   if [ -z "$EPIC" ]; then
@@ -92,7 +100,7 @@ if [ ! -d "$WT" ]; then
     ERR=$(git -C "$REPO_DIR" worktree add -q -b "$BRANCH" "$WT" "$FROM" 2>&1)
   fi || { repo_unlock; fail_task "Không tạo được worktree: $ERR"; }
   # Task giải conflict với nhánh chính (ahq epic-fix tạo): bắt đầu sẵn lượt merge để worker chỉ việc giải conflict
-  SYNC_REF=$(printf '%s\n' "$SPEC" | sed -n 's/^Đồng bộ nhánh chính: *\(origin\/[^ ]*\).*/\1/p' | head -n1)
+  SYNC_REF=$(sync_ref)
   if [ -n "$SYNC_REF" ]; then
     git -C "$REPO_DIR" fetch -q origin 2>>"$LOGT"
     if git -C "$WT" merge -q --no-ff --no-edit -m "Merge $SYNC_REF mới nhất vào $EPIC" "$SYNC_REF" >>"$LOGT" 2>&1; then
@@ -104,7 +112,7 @@ if [ ! -d "$WT" ]; then
   repo_unlock
   say "Worktree: $WT (nhánh $BRANCH, tách từ $FROM)"
 fi
-SYNC_REF=$(printf '%s\n' "$SPEC" | sed -n 's/^Đồng bộ nhánh chính: *\(origin\/[^ ]*\).*/\1/p' | head -n1)
+SYNC_REF=$(sync_ref)
 cd "$WT" || fail_task "Không vào được $WT"
 # node_modules và thư mục hook git (husky) cho worktree task: file lock giống repo chính thì mượn node_modules của
 # repo chính (symlink), khác thì hệ thống tự cài trong worktree. Nhờ vậy worker chạy được lint/test, và hook
@@ -433,7 +441,7 @@ fi
 # Chạy dispatcher ngay: task phụ thuộc (hoặc vòng rebase) bắt đầu luôn
 kick 5
 # Tạo hoặc cập nhật PR vào nhánh chính (không merge). Người dùng merge lúc nào cũng được.
-if [ "$STATUS" = "Done" ] && [ "${AUTO_PR:-1}" = 1 ]; then
+make_pr() {
   ahq pr "${EPIC:-$KEY}" --project "$PROJECT" 2>&1 | tee -a "$LOGT"
   # Mã lỗi của ahq pr, không phải của tee (vd hook husky chặn push vì test, build lỗi)
   if [ "${PIPESTATUS[0]}" != 0 ]; then
@@ -444,5 +452,17 @@ if [ "$STATUS" = "Done" ] && [ "${AUTO_PR:-1}" = 1 ]; then
       notify "⚠️ [$PROJECT] Không tạo hoặc cập nhật được PR cho ${EPIC:-$KEY}. Tab Epic > Kiểm tra để xem nguyên nhân, Sửa để tạo task sửa trong epic. Log: $LOGT"
     fi
   fi
+}
+if [ "$STATUS" = "Done" ] && [ "${AUTO_PR:-1}" = 1 ]; then
+  # PR của epic đẩy ở nền (xếp hàng, chạy test, build vài phút): cửa sổ worker đóng ngay để nhường chỗ cho task khác.
+  # Lượt nền chết giữa chừng thì ahq _auto-merge chạy lại. Task không có epic push từ chính worktree của nó nên chạy tại chỗ.
+  # Chỉ đẩy khi cả epic đã hết task mở (cờ .done do epic_check_done đặt lúc ghép): đẩy theo từng task thì mỗi task lại chạy
+  # test, build một lần mà chưa merge được gì. Đọc lại epic: planner có thể đã chuyển task sang epic khác lúc đang chạy.
+  if [ -n "$EPIC" ]; then
+    e=$(get_task "$ID" | prop epic); EPIC="${e:-$EPIC}"
+    if [ -f "$HQ/state/epic-$PROJECT-${EPIC#epic/}.done" ]; then
+      ( trap '' HUP; cd "$HQ"; make_pr </dev/null >/dev/null 2>&1 & )
+    else say "$EPIC còn task chưa xong: chưa đẩy PR"; fi
+  else make_pr; fi
 fi
 sleep 3

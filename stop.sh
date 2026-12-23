@@ -19,6 +19,6 @@ done
 tmux_p kill-session -t planner 2>/dev/null && echo "Đã dừng planner"
 tmux_w kill-session -t workers 2>/dev/null && echo "Đã dừng workers"
 # tmux cũ (socket mặc định, trước khi tách planner và worker): dọn luôn nếu còn
-tmux kill-session -t planner 2>/dev/null && echo "Đã dừng planner (tmux cũ)"
-tmux kill-session -t workers 2>/dev/null && echo "Đã dừng workers (tmux cũ)"
+tmux -L default kill-session -t planner 2>/dev/null && echo "Đã dừng planner (tmux cũ)"
+tmux -L default kill-session -t workers 2>/dev/null && echo "Đã dừng workers (tmux cũ)"
 exit 0
