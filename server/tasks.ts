@@ -14,7 +14,7 @@ export const STATUSES = [
 ] as const;
 export type Status = (typeof STATUSES)[number];
 const CLOSED = new Set<string>(["Done", "Cancelled"]);
-/** Việc planner tự làm: thẻ chỉ để theo dõi, không có worker chạy. */
+/** Nhãn cũ của việc planner tự làm. Không nhận thẻ mới: mọi thẻ là việc của một worker. Thẻ cũ vẫn đọc và đóng được. */
 const PLANNER = "planner";
 /** Trạng thái mà dispatcher sẽ giao (hoặc sắp giao) cho worker. */
 const FOR_WORKER = new Set<string>(["Waiting", "Ready", "Resume"]);
@@ -128,8 +128,10 @@ function columns(body: Record<string, any>) {
   if (out.name === "") throw new AppError("invalid_name");
   return out;
 }
-/** Task của planner không có mức suy luận và không được vào hàng chờ của worker. */
+/** Không tạo hay đổi task sang model planner. Thẻ planner cũ không được vào hàng chờ của worker khi chưa đổi model. */
 function checkPlanner(values: Record<string, string | number>, current?: TaskRow) {
+  if (values.model === PLANNER && current?.model !== PLANNER)
+    throw new AppError("planner_model_removed");
   if ((values.model ?? current?.model) !== PLANNER) return;
   if (FOR_WORKER.has(String(values.status ?? current?.status)))
     throw new AppError("planner_task");
@@ -248,7 +250,7 @@ export function createTask(
   if (!values.name) throw new AppError("invalid_name");
   const deps = blockedBy(body.blocked_by) || [];
   if (!values.status)
-    values.status = deps.length && values.model !== PLANNER ? "Waiting" : "Backlog";
+    values.status = deps.length ? "Waiting" : "Backlog";
   checkPlanner(values);
   const at = now();
   if (values.question) values.question_at = at;

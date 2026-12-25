@@ -66,7 +66,7 @@ const BOARD = [
 ];
 const CLOSED = ["Failed", "Cancelled"];
 const ALL_STATUSES = [...BOARD, ...CLOSED];
-/** Việc planner tự làm, không có worker chạy. */
+/** Nhãn cũ (thẻ đã đóng trước 26/12/2026): không còn tạo thẻ planner. */
 const PLANNER = "planner";
 const MODELS = ["", "haiku", "sonnet", "opus", "codex"];
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -138,8 +138,6 @@ function modelOptions(m: MachineModels, current: string, withDefault: boolean) {
   });
   for (const c of m.codex)
     options.push({ value: `codex/${c.slug}`, label: `codex · ${c.name}`, title: c.desc });
-  // Chỉ ở form task: khi trả lời worker thì không có lựa chọn này
-  if (withDefault) options.push({ value: PLANNER, label: "Planner tự làm (không giao worker)" });
   if (current && !options.some((o) => o.value === current))
     options.push({ value: current, label: modelLabel(current, m) });
   return options;
@@ -164,7 +162,8 @@ const ERRORS: Record<string, string> = {
   task_not_found: "Không tìm thấy task.",
   invalid_name: "Tên task không được trống.",
   planner_task:
-    "Task này planner tự làm, không giao cho worker. Muốn giao thì mở task, chọn model khác trước.",
+    "Thẻ cũ của planner, không giao cho worker được. Muốn giao thì mở task, chọn model khác trước.",
+  planner_model_removed: "Không còn thẻ planner: chọn model của worker sẽ làm.",
 };
 const message = (error: unknown) => {
   const code = error instanceof Error ? error.message : String(error);
