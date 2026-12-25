@@ -1,7 +1,7 @@
 #!/bin/bash
 # Dispatcher: launchd chạy mỗi DISPATCH_INTERVAL giây. Không dùng model AI.
 #  1. Mở khóa task Waiting khi các task phụ thuộc đã Done (phụ thuộc ở epic khác cùng repo: chờ epic đó merge)
-#  2. Báo Telegram nếu câu hỏi chờ quá lâu chưa ai xử lý
+#  2. Báo planner mọi sự kiện từ lượt trước, và chỗ nào đang đứng việc (planner_sync, chạy sau bước 4)
 #  3. Chạy worker cho task Resume rồi Ready (tối đa MAX_WORKERS, chia lượt giữa các dự án)
 #  4. Dọn worktree (và nhánh task đã ghép vào epic) của task Done/Cancelled
 #  5. Xóa log cũ;  6. mỗi 30 phút dọn epic đã merge (ahq cleanup --all);  7. mỗi 6 giờ gửi model Codex lên board
@@ -88,8 +88,8 @@ deps_merged() (
   key="T-$(printf '%s' "$1" | jq -r '.id')"; wait="$HQ/state/$key.waitmerge"
   proj=$(printf '%s' "$1" | prop project)
   [ -n "$(printf '%s' "$1" | jq -r '.blocked_by[]?')" ] && project_names | grep -qxF "$proj" || exit 0
+  load_project "$proj"
   epics=$(cross_epics "$1") || exit 2
-  [ -z "$epics" ] || load_project "$proj"
   for e in $epics; do
     c="$ROUND/$PROJECT.$e"
     if [ ! -f "$c" ]; then
@@ -132,15 +132,6 @@ query_status "In progress" | jq -r '.[] | "\(.id) \(.session_id // "")"' | while
     log "$key worker chết giữa chừng -> $to"; notify "⚠️ $key: worker chết giữa chừng, tự chạy lại ($to)"
   fi
   echo "$n" > "$HQ/state/$key.orphan"; rm -f "$pidf"
-done
-
-# 2. Câu hỏi chờ quá lâu
-query_status "Needs approval" | jq -r --argjson m "${ESCALATE_AFTER_MIN:-30}" '
-  .[] | select(.escalated | not) | select(.question_at != null)
-      | select((now - (.question_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) > ($m * 60))
-      | .id' | while IFS= read -r id; do
-  ahq escalate "$id" "Câu hỏi đã chờ hơn ${ESCALATE_AFTER_MIN:-30} phút mà planner chưa xử lý." >/dev/null \
-    && log "$(task_key "$id") escalated"
 done
 
 # 3. Chạy worker
@@ -212,6 +203,10 @@ done
 
 [ -f "$AGAIN" ] || break
 done
+
+# 2. Planner phải biết hết: mọi sự kiện từ lượt trước, và việc nào đang đứng. Đặt ngoài vòng lặp để vẫn chạy khi không mở
+#    được tmux workers.
+planner_sync
 
 # 5. Log của task không đổi quá LOG_KEEP_DAYS ngày thì xóa. Log chung giữ 5000 dòng cuối.
 find "$HQ/logs" -maxdepth 1 -name 'T-*' -mtime +"${LOG_KEEP_DAYS:-30}" -delete 2>/dev/null

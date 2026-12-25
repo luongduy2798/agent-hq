@@ -42,7 +42,7 @@ done
 curl -fsS --max-time 15 "${AHQ_URL%/}/healthz" >/dev/null || err "Không kết nối được board: ${AHQ_URL%/}/healthz"
 synced=$("$HQ/bin/ahq" sync-projects) || err "Board từ chối AHQ_TOKEN hoặc lỗi API (xem thông báo phía trên)"
 ok "Board $AHQ_URL (dự án: $synced)"
-if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then ok "Telegram"; else echo "  ⚠ Chưa cấu hình Telegram: sẽ không có thông báo"; fi
+if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then ok "Telegram"; else echo "  ⚠ Chưa cấu hình Telegram: planner vẫn nhận mọi sự kiện, việc cần bạn thì planner nhắn trong khung chat"; fi
 
 echo "3) Quyền và skill"
 sed "s#__HQ__#$HQ#g" templates/worker-settings.json  > state/worker-settings.json

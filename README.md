@@ -66,7 +66,7 @@ Cài tay:
 |---|---|
 | Giao mục tiêu | `tmux -L ahq-planner attach -t planner`, chọn cửa sổ dự án, rồi `/ahq-plan làm đăng nhập Google` |
 | Xem tình hình | Mở board trên web (`ahq open`), hỏi planner, `/ahq-status`, hoặc `ahq list --all` |
-| Trả lời câu hỏi (Telegram báo) | Trả lời ngay trên board, nhắn planner của dự án đó, hoặc `ahq answer T-12 "..."` |
+| Trả lời câu hỏi (planner báo) | Trả lời ngay trên board, nhắn planner của dự án đó, hoặc `ahq answer T-12 "..."` |
 | Lấy task từ Notion của team | Nhắn planner, ví dụ `/ahq-plan làm các task của tôi trong <link database Notion>`. Planner đọc qua Notion MCP (cần bật connector Notion cho Claude Code), tự chia việc, phụ thuộc, model rồi tạo task |
 | Xem worker | `tmux -L ahq-workers attach -t workers`; log: `tail -f ~/agent-hq/logs/T-<số>.log` |
 | Kiểm tra kết quả | Tab **Epic** trong app (diff, mở thư mục), hoặc thư mục `worktrees/epic/<dự án>/<tên>` (trường `worktree` trong `ahq epics`). Xong thì `ahq pr <tên>` (hoặc nút Tạo PR) để tạo PR vào nhánh chính |
@@ -123,7 +123,14 @@ Backlog ─(planner viết spec)─▶ Waiting ─(phụ thuộc Done)─▶ Rea
 - **Resume** chạy lại worker bằng `--resume <session>`, nên worker nhớ những gì đã làm. Planner có thể nâng model khi trả lời.
 - **Backlog** là task nháp (tạo trên web) hoặc việc đang chờ bạn. Mọi thẻ đều ghi model của worker sẽ làm, không có thẻ của planner (`ahq` từ chối `--model planner`). Bạn làm xong phần của mình thì nhắn planner, planner cập nhật spec và chuyển Ready. Dispatcher không động tới Backlog.
 - Dispatcher nhận task có điều kiện (`expect_status`): nếu bạn vừa kéo task sang cột khác trên web thì nó bỏ qua, không chạy trùng.
-- Câu hỏi chờ quá `ESCALATE_AFTER_MIN` phút mà chưa ai xử lý thì dispatcher tự báo Telegram.
+- **Planner biết hết, bạn chỉ nghe việc lớn:** mỗi lượt (2 phút, hoặc ngay khi một worker xong) dispatcher gọi `planner_sync` (`lib/planner-events.py`):
+  - Mọi thay đổi trên board (task chạy, xong, hỏi, lỗi, bạn sửa trên web), epic, PR, merge được gõ thẳng vào khung chat planner thành một tin mở đầu bằng "[Hệ thống agent-hq tự động báo...]". Việc bình thường như task bắt đầu chạy thì đi kèm tin sau. Việc do chính planner làm thì không báo lại.
+  - Tìm chỗ đứng việc rồi nhắc planner (dòng `KẸT:`): còn việc mà không worker nào chạy quá 5 phút, task chờ trả lời, lỗi hoặc chưa ghép được quá `ESCALATE_AFTER_MIN` phút, worker im 20 phút, một task chạy quá 60 phút, task Ready không được chạy, task chờ một task Failed, epic xong 45 phút chưa merge. Chưa xử lý thì nhắc lại sau 15, 30, 60 rồi mỗi 120 phút. Đổi ngưỡng: `IDLE_AFTER_MIN`, `SILENT_AFTER_MIN`, `LONG_AFTER_MIN`. Việc đang chờ bạn (Backlog) và lúc hết giới hạn Claude thì không tính là đứng.
+  - Gợi ý cho chạy nhanh hơn (dòng `NÊN LÀM:`): dưới 3 worker chạy quá 10 phút mà còn việc bị xếp chờ nhau (mỗi cặp nhắc một lần), và epic có việc xong nằm chờ việc khác quá 30 phút (`SHIP_AFTER_MIN`).
+  - Tin chưa gửi được (planner chưa mở, đang đứng ở hộp thoại, ô nhập có chữ gõ dở) nằm ở `state/tell/` và được thử lại mỗi lượt. Quá 10 phút thì báo bạn qua Telegram.
+  - Telegram chỉ để báo bạn: khi planner chạy `ahq escalate` hoặc `ahq notify`, hoặc khi chính planner không nhận được tin. Chưa cài thì planner nhắn trong khung chat kèm thông báo đẩy của app Claude.
+- **Phần xong lên trước:** `ahq ship <epic>` chuyển việc còn dở sang epic mới (`<epic>-2`, tách từ chính epic này nên có sẵn code, worker đang chạy không bị ngắt), rồi tạo PR cho phần đã xong. Task ở epic mới không phải chờ epic cũ merge nếu code nó cần đã có sẵn trong nhánh.
+- **Worker hết số bước** (`WORKER_MAX_TURNS`, mặc định 200): tự chạy tiếp cùng phiên một lần (`WORKER_AUTO_CONTINUE`) với lời dặn chốt phần chính; vẫn chưa xong mới hỏi planner. Worker treo hoặc làm lan man thì planner chạy `ahq restart <mã> "lời dặn"`.
 - Worker không được push, tạo hay merge PR, đụng vào nhánh epic, hay tự đổi trạng thái task ngoài `ahq finish/ask/fail` (chặn bằng `templates/worker-settings.json`). Việc ghép vào epic do script làm, có khóa repo nên nhiều worker xong cùng lúc không đụng nhau.
 
 ## Tiết kiệm token
@@ -137,7 +144,7 @@ Mỗi worker Claude nạp khoảng 40-50 nghìn token lúc khởi động (syste
   - Spec có dòng `POC: ...` (vẽ ảnh xem trước, thử cách làm, tìm hiểu): worker để ảnh hoặc `bao-cao.md` ở `state/shots/<mã task>/`, task Done mà không ghép, không tạo PR. Code thử giữ ở nhánh `task/...` trên máy; duyệt thì tạo task thật.
   - Spec có dòng `Cần nhìn hình: ...` (giao diện, hiệu ứng, 3D): worker tự dựng trang, chụp, so với ảnh mẫu và chỉnh, kể cả ở chế độ `fast`. Ảnh cuối nằm ở `state/shots/<mã task>/`, giữ 7 ngày.
   - Đổi có hiệu lực ngay với lần chạy worker tiếp theo.
-- **Hết giới hạn sử dụng Claude** (5 giờ hoặc theo tuần): worker đang chạy dừng lại, task về Resume (không hỏi planner), và dispatcher không mở worker Claude mới tới giờ reset ghi trong câu báo (`state/claude-limit`, báo Telegram một lần). Task Codex vẫn chạy. Tới giờ reset, task đang dở tự chạy tiếp cùng phiên.
+- **Hết giới hạn sử dụng Claude** (5 giờ hoặc theo tuần): worker đang chạy dừng lại, task về Resume (không hỏi planner), và dispatcher không mở worker Claude mới tới giờ reset ghi trong câu báo (`state/claude-limit`, báo planner một lần). Task Codex vẫn chạy. Tới giờ reset, task đang dở tự chạy tiếp cùng phiên.
 
 Model chọn theo phần việc worker còn phải tự quyết (bảng trong skill ahq-plan), không theo chủ đề: planner đã đọc code và chốt hợp đồng chi tiết thì worker chỉ làm theo, mặc định sonnet/medium (kể cả task auth, migration); việc nhẹ dùng haiku; planner không bao giờ viết code (xem bên dưới); opus chỉ khi worker phải tự quyết kiến trúc hoặc làm phần thật khó. Codex chỉ dùng khi người dùng bảo.
 
@@ -177,6 +184,7 @@ cost_usd là chi phí quy đổi theo giá API do Claude Code báo, dùng để 
 agent-hq/
 ├── bin/ahq                    lệnh quản lý task
 ├── lib/common.sh             hàm dùng chung (board API, dự án, Telegram)
+├── lib/planner-events.py     báo mọi sự kiện vào khung chat planner, phát hiện đứng việc
 ├── skills/                   6 skill (install.sh copy vào ~/.claude/skills)
 ├── templates/                quyền planner/worker, mẫu kế hoạch
 ├── plans/<dự án>.md          kế hoạch và quyết định của từng dự án (hoặc nhóm: plans/<nhóm>.md)

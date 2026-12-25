@@ -435,21 +435,21 @@ elif [ "$STATUS" = "In progress" ] && [ -n "$LIMIT_MSG" ]; then
   say "Hết giới hạn sử dụng: task về Resume, worker Claude tạm dừng tới $(date -r "$UNTIL" '+%H:%M %d/%m')"
 elif [ "$STATUS" = "In progress" ]; then
   if [ "$SUBTYPE" = "error_max_turns" ]; then
-    ahq ask "$ID" "Worker hết số lượt ($WORKER_MAX_TURNS) trước khi xong. Cần chia nhỏ task hoặc cho chạy tiếp." >/dev/null
+    # Đủ số bước mỗi lần chạy (WORKER_MAX_TURNS, để worker chạy vòng vòng không đốt token mãi): tự chạy tiếp cùng phiên
+    # WORKER_AUTO_CONTINUE lần, không nằm chờ ai. Vẫn chưa xong thì mới hỏi planner.
+    N=$(( $(cat "$HQ/state/$KEY.maxturns" 2>/dev/null || echo 0) + 1 )); echo "$N" > "$HQ/state/$KEY.maxturns"
+    if [ "$N" -le "${WORKER_AUTO_CONTINUE:-1}" ]; then
+      update_task "$ID" "$(kv answer "Lần chạy trước dừng vì đủ ${WORKER_MAX_TURNS:-200} bước, không phải lỗi. Làm tiếp từ chỗ đang dở và gói lại: hoàn thành phần chính của spec, kiểm tra gọn một lượt, commit rồi ahq finish. Không đo, thử hay soát thêm ngoài phần đó; phần chưa kịp thì ghi vào tóm tắt. Đang kẹt lặp ở một chỗ thì ahq ask, nói rõ kẹt gì.")" "$(kv status Resume)" >/dev/null \
+        && { STATUS="Resume"; say "Đủ ${WORKER_MAX_TURNS:-200} bước: tự chạy tiếp (lần $N)"; }
+    fi
+    [ "$STATUS" = Resume ] || ahq ask "$ID" "Worker đã chạy $N lần, mỗi lần đủ ${WORKER_MAX_TURNS:-200} bước, mà chưa xong. Xem log $LOGT: gần xong thì cho chạy tiếp, còn nhiều thì chốt phần đã làm và chia phần còn lại thành task khác." >/dev/null
   else
     ahq ask "$ID" "Worker kết thúc ($SUBTYPE) mà không cập nhật trạng thái. Xem log: $LOGT" >/dev/null
   fi
-  STATUS="Needs approval"
+  [ "$STATUS" = Resume ] || STATUS="Needs approval"
 fi
 say "Trạng thái cuối: $STATUS"
-# Worker Codex không có SendMessage: báo câu hỏi vào cửa sổ planner của dự án hoặc nhóm (ghi rõ nguồn)
-if [ "$RUNNER" = codex ] && [ "$STATUS" = "Needs approval" ] \
-  && tmux_p list-windows -t planner -F '#W' 2>/dev/null | grep -qxF "$PLANNER"; then
-  Q=$(get_task "$ID" | prop question | tr '\n' ' ')
-  tmux_p send-keys -t "planner:$PLANNER" -l "[Tin tự động từ worker $KEY (Codex, dự án $PROJECT), không phải người dùng] $KEY đang chờ trả lời: $Q (xử lý bằng skill ahq-answer)" \
-    && sleep 1 && tmux_p send-keys -t "planner:$PLANNER" Enter && say "Đã báo câu hỏi cho planner-$PLANNER"
-fi
-# Chạy dispatcher ngay: task phụ thuộc (hoặc vòng rebase) bắt đầu luôn
+# Chạy dispatcher ngay: task phụ thuộc (hoặc vòng rebase) bắt đầu luôn, và planner được báo kết quả của lần chạy này
 kick 5
 # Tạo hoặc cập nhật PR vào nhánh chính (không merge). Người dùng merge lúc nào cũng được.
 make_pr() {

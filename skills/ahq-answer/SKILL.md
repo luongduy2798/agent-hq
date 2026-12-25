@@ -21,18 +21,23 @@ argument-hint: [mã task]
 ahq answer <ID> "Trả lời rõ ràng, kèm lý do ngắn"
 ```
 - Trả lời bằng chữ: chọn cách nào, vì sao, file nào. Không viết code hay CSS cho worker chép, không bảo worker chờ bạn làm hộ phần nào: phần thiếu thì worker tự làm luôn trong task.
-- Worker kẹt vì task khó (fail nhiều lần, hết lượt) thì nâng cấp: thêm `--model opus --effort high`.
+- Worker kẹt vì task khó (fail nhiều lần) thì nâng cấp: thêm `--model opus --effort high`.
+- Worker hết số bước: hệ thống đã tự cho chạy tiếp một lần rồi mới hỏi, nên đừng chỉ đáp "làm tiếp". Xem cuối `logs/<ID>.log` rồi chốt phạm vi: xong phần nào thì commit và `ahq finish`, bỏ phần đo hay soát thừa, phần còn lại tạo task sau.
 - Task quá lớn thì chia nhỏ: `ahq cancel <ID>`, rồi tạo các task nhỏ hơn bằng skill ahq-plan.
 
-**Báo người dùng** khi câu hỏi liên quan tới:
+Tự quyết được thì quyết, không đẩy lên người dùng cho chắc.
+
+**Báo người dùng** chỉ khi câu hỏi liên quan tới:
 - quyết định sản phẩm hoặc UX chưa có trong plan
 - migration hoặc dữ liệu thật, bảo mật
 - tiền hoặc dịch vụ trả phí, deploy hoặc production
-- thay đổi phạm vi lớn, hoặc bạn không chắc
+- thay đổi phạm vi lớn, hoặc đã tự xử lý hai lần mà vẫn kẹt
 
 ```
 ahq escalate <ID> "Tóm tắt vấn đề. Phương án A: ... Phương án B: ... Đề xuất: ..."
 ```
+Lệnh báo là chưa cài Telegram thì hỏi ngay trong khung chat, kèm công cụ PushNotification.
+
 Khi người dùng trả lời, chuyển cho worker: `ahq answer <ID> "<quyết định của người dùng>"`.
 
 4. Ghi mọi quyết định mới vào mục "Quyết định đã chốt" trong file `ahq plan` (kèm ngày), để lần sau tự trả lời được.

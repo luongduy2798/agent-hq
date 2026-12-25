@@ -2,6 +2,8 @@
 # ahq: thao tác bảng task trên agent-hq-board cho planner và worker (agent-hq).
 HQ="$(cd "$(dirname "$0")/.." && pwd)"
 source "$HQ/lib/common.sh"
+# Lệnh chạy trong phiên planner thì ghi trên board là "planner": sự kiện do chính planner tạo ra không cần báo lại cho nó
+if [ -z "$AHQ_ACTOR$AHQ_TASK_ID" ] && [ -n "$AHQ_GROUP$AHQ_PROJECT" ]; then export AHQ_ACTOR=planner; fi
 
 # Planner chỉ điều phối: chữ gửi cho worker không được kèm bản vá hay cả đoạn code viết sẵn. Chỉ xét khi lệnh chạy
 # trong phiên planner (planner-loop.sh đặt AHQ_GROUP hoặc AHQ_PROJECT, worker có thêm AHQ_TASK_ID).
@@ -46,7 +48,8 @@ ahq status ID STATUS                    Đổi trạng thái
 ahq ask ID "câu hỏi"                    (worker) Ghi câu hỏi, chuyển Needs approval
 ahq answer ID "trả lời" [--model m] [--effort e]
                                        (planner) Trả lời, chuyển Resume; có thể nâng model/effort
-ahq escalate ID "tin nhắn"              (planner) Báo người dùng qua Telegram
+ahq escalate ID "tin nhắn"              (planner) Việc không tự quyết được: báo người dùng (Telegram; chưa cài thì nhắn trong khung chat)
+ahq restart ID "lời dặn"                (planner) Worker treo hoặc làm lan man: dừng worker, chạy tiếp cùng phiên với lời dặn mới
 ahq finish ID "tóm tắt"                 (worker) Dev xong: chuyển Review, rồi được tự ghép vào epic trên máy -> Done
 ahq merge ID                            Ghép lại nhánh task vào epic trên máy (sau khi sửa tay conflict)
 ahq reject ID "góp ý"                   Trả về worker sửa tiếp
@@ -57,6 +60,8 @@ ahq epics [--project P]                 JSON các epic: tiến độ task, workt
 ahq pr EPIC|ID [--project P]            Push epic (hoặc nhánh task không có epic), tạo hoặc cập nhật PR vào nhánh chính (không merge,
                                        trừ khi AUTO_MERGE=1: epic xong thì tự merge qua ahq epic-merge).
                                        Tự chạy sau mỗi task Done khi AUTO_PR=1
+ahq ship EPIC [--project P]             Cho phần đã xong của epic lên trước: việc còn dở chuyển sang epic mới (EPIC-2, có sẵn code
+                                       của epic này, worker đang chạy không bị ngắt), rồi tạo PR cho phần xong
 ahq cleanup [EPIC] [--project P | --all] [--dry-run]
                                        Dọn epic đã merge hết vào nhánh chính: worktree, nhánh trên máy và origin,
                                        log thô (.jsonl); ghi tổng kết vào file kế hoạch. Task trên board giữ nguyên
@@ -83,7 +88,7 @@ ahq models [--refresh] [--sync]         JSON model trên máy: danh sách Codex 
                                        ngắn, chế độ --bare); --sync gửi lên board để web hiển thị và cho chọn.
                                        Task chọn model codex/<slug> thì worker Codex chạy model đó
 ahq dispatch                            Chạy dispatcher ngay (giao task Ready/Resume, không chờ lượt 2 phút)
-ahq notify "tin nhắn"                   Gửi Telegram
+ahq notify "tin nhắn"                   Gửi Telegram cho người dùng
 ahq open                                In địa chỉ web của board
 
 Dự án hiện tại = biến AHQ_PROJECT, hoặc dự án duy nhất trong projects.conf.
@@ -681,13 +686,32 @@ case "$cmd" in
     name=$(printf '%s' "$task" | prop name)
     proj=$(printf '%s' "$task" | prop project)
     q=$(printf '%s' "$task" | prop question)
-    notify "❓ [$proj] $(task_key "$id") $name
+    tell_user "❓ [$proj] $(task_key "$id") $name
 $msg
 
 Câu hỏi của worker: $q
 
 Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), hoặc: ahq answer $(task_key "$id") \"...\""
-    update_task "$id" "$(kvb escalated true)" && echo "Đã báo người dùng." ;;
+    sent=$?
+    update_task "$id" "$(kvb escalated true)" || exit 1
+    if [ "$sent" = 0 ]; then echo "Đã báo người dùng."
+    else echo "Chưa cài Telegram nên người dùng CHƯA nhận được gì: hỏi họ ngay trong khung chat này, kèm PushNotification."; fi ;;
+
+  restart)
+    [ -n "$2" ] || die "Dùng: ahq restart ID \"lời dặn cho worker\""
+    no_code_text "$2"
+    key=$(task_key "$1"); task=$(get_task "$1") || exit 1
+    [ "$(printf '%s' "$task" | prop status)" = "In progress" ] || die "$key không ở In progress. Muốn worker làm tiếp thì dùng ahq answer hoặc ahq reject."
+    to=Ready; [ -n "$(printf '%s' "$task" | prop session_id)" ] && to=Resume
+    tmux_w kill-window -t "workers:$key" 2>/dev/null
+    pid=$(cat "$HQ/state/$key.pid" 2>/dev/null)
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      [ -n "$pid" ] && ps -p "$pid" -o command= 2>/dev/null | grep -q worker-run || break
+      sleep 1
+    done
+    update_task "$1" "$(kv answer "Planner dừng lần chạy trước để đổi hướng: $2")" "$(kv status "$to")" "$(kv expect_status "In progress")" >/dev/null || exit 1
+    rm -f "$HQ/state/$key.pid"
+    echo "$key: đã dừng worker -> $to"; kick 2 ;;
 
   finish|review)
     # review là tên cũ (ahq review ID PR_URL): vẫn nhận, coi như finish
@@ -939,6 +963,47 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
         ( nohup /bin/bash -c 'sleep 20; "$1" _refresh-prs "$3"; "$1" epic-check "$2" --project "$3"' _ "$HQ/bin/ahq" "$name" "$PROJECT" >/dev/null 2>&1 & ) >/dev/null 2>&1
       fi
     fi ;;
+
+  ship)
+    [ -n "$1" ] || die "Dùng: ahq ship EPIC [--project P]"
+    name="${1#epic/}"; shift
+    [ "$1" = "--project" ] && { AHQ_PROJECT="$2"; shift 2; }
+    require_project ""
+    head="epic/$name"
+    git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$head" || die "Không có nhánh $head trên máy"
+    # Khóa epic: không task nào ghép vào giữa lúc tách. Epic đang đẩy PR (chạy test, build) thì chờ xong
+    take_lock "epiclock-$PROJECT-$name" 600 "$head đẩy PR xong" || exit 1
+    trap 'drop_lock "epiclock-$PROJECT-$name"' EXIT
+    all=$(api GET "tasks?project=$(uri "$PROJECT")") || exit 1
+    open=$(printf '%s' "$all" | jq -c --arg e "$head" '[.[] | select(.epic == $e and .status != "Done" and .status != "Cancelled")]')
+    [ "$(printf '%s' "$open" | jq length)" != 0 ] || die "$head không còn việc dở: hệ thống tự tạo PR rồi, không cần tách"
+    printf '%s' "$open" | jq -e 'any(.[]; (.name // "") | startswith("Sửa PR "))' >/dev/null \
+      && die "$head đang có task sửa PR: chờ task đó xong, PR tự lên"
+    fetch_base
+    git -C "$REPO_DIR" diff --quiet "origin/$BASE_BRANCH...$head" 2>/dev/null && die "$head chưa có việc nào xong để lên trước"
+    # Tên mới: bỏ đuôi -2, -3 của lần tách trước rồi lấy số tiếp theo chưa dùng (trên máy, trên GitHub, trên board)
+    root=$(printf '%s' "$name" | sed -E 's/-[2-9]$//'); n=2
+    while git -C "$REPO_DIR" show-ref -q "epic/$root-$n" \
+      || printf '%s' "$all" | jq -e --arg e "epic/$root-$n" 'any(.[]; .epic == $e)' >/dev/null; do n=$((n + 1)); done
+    new="$root-$n"
+    repo_lock || exit 1
+    err=$(git -C "$REPO_DIR" branch -q --no-track "epic/$new" "$head" 2>&1) || { repo_unlock; die "Không tạo được epic/$new: $err"; }
+    # Điểm tách nằm trong cấu hình của nhánh (git tự xóa cùng nhánh): lib/planner-events.py không tính phần cũ là việc của epic mới
+    git -C "$REPO_DIR" config "branch.epic/$new.ahqsplit" "$(git -C "$REPO_DIR" rev-parse "$head")"
+    repo_unlock
+    ensure_epic "$new" || exit 1
+    moved=""
+    for i in $(printf '%s' "$open" | jq -r '.[].id'); do
+      update_task "$i" "$(kv epic "epic/$new")" >/dev/null || die "Chưa chuyển được T-$i sang epic/$new (đã chuyển:${moved:- chưa có}). Chạy lại: ahq update T-$i --epic epic/$new"
+      moved="$moved T-$i"
+    done
+    log "[$PROJECT] tách $head: phần xong lên trước,$moved sang epic/$new"
+    echo "Đã chuyển$moved sang epic/$new. $head còn toàn việc đã xong: đang tạo PR."
+    drop_lock "epiclock-$PROJECT-$name"; trap - EXIT
+    epic_check_done "$PROJECT" "$head"
+    ( AHQ_ACTOR=dispatcher nohup /bin/bash -c '"$1" pr "$2" --project "$3" || { [ "$4" = 1 ] && "$1" epic-merge "$2" --project "$3" --auto; }' \
+        _ "$HQ/bin/ahq" "$name" "$PROJECT" "${AUTO_MERGE:-0}" >/dev/null 2>>"$HQ/logs/agent-hq.log" & ) >/dev/null 2>&1
+    kick 2 ;;
 
   cleanup)
     target=""; projs=""; dry=""
@@ -1246,7 +1311,7 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
     echo "Worker chạy bằng: $1$([ "$1" = codex ] && echo " (haiku->luna và sonnet->sol: suy luận +1 nấc; opus->astra: giữ nguyên; áp cho task chạy từ giờ)")" ;;
 
   notify)
-    notify "$*" && echo "Đã gửi." ;;
+    tell_user "$*" && echo "Đã gửi." || { echo "Chưa gửi được (chưa cài Telegram?): nhắn trong khung chat." >&2; exit 1; } ;;
 
   open)
     echo "${AHQ_URL:-chưa đặt AHQ_URL}" ;;

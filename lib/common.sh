@@ -364,7 +364,13 @@ ensure_epic() {
 # ---------- Phụ thuộc giữa hai epic của cùng một repo ----------
 # Task cùng epic: phụ thuộc Done là đủ (code đã ghép vào nhánh epic trên máy). Khác epic: nhánh của task tách từ epic
 # khác nên chỉ có code kia sau khi epic kia MERGE vào nhánh chính. Khác dự án: Done là đủ (chỉ đọc repo kia).
-# cross_epics TASK_JSON: tên các epic khác, cùng dự án, mà task phụ thuộc vào (mỗi dòng một tên). Trả 1 nếu không đọc được board.
+# epic_has_task TÊN KEY: nhánh epic/<tên> trên máy đã có sẵn commit của task đó. Epic tách ra bằng ahq ship mang theo code của
+# epic gốc, nên task trong đó không phải chờ epic gốc merge.
+epic_has_task() {
+  git -C "$REPO_DIR" log "refs/heads/epic/$1" -n 20 --format=%s --fixed-strings --grep="$2: " 2>/dev/null \
+    | awk -v k="$2: " 'index($0, k) == 1 { f = 1 } END { exit !f }'
+}
+# cross_epics TASK_JSON (đã load_project của task): tên các epic khác, cùng dự án, mà task phụ thuộc vào (mỗi dòng một tên). Trả 1 nếu không đọc được board.
 cross_epics() {
   local proj epic d dep e seen=" "
   proj=$(printf '%s' "$1" | prop project); epic=$(printf '%s' "$1" | prop epic); epic="${epic#epic/}"
@@ -374,6 +380,7 @@ cross_epics() {
     e=$(printf '%s' "$dep" | prop epic); e="${e#epic/}"
     case "$e" in ''|"$epic"|*[!A-Za-z0-9._-]*) continue ;; esac
     case "$seen" in *" $e "*) continue ;; esac
+    [ -n "$epic" ] && epic_has_task "$epic" "T-$d" && continue
     seen="$seen$e "; echo "$e"
   done
 }
@@ -439,7 +446,7 @@ cleanup_task() {
     log "$key dọn chưa xong, lượt sau thử lại: $(printf '%s' "$err" | tr '\n' ' ' | cut -c1-300)"
     return 1
   fi
-  rm -f "$HQ/state/$key.id" "$HQ/state/$key.summary" "$HQ/state/$key.conflicts" "$HQ/state/$key.hookfail" "$HQ/state/$key.runner" "$HQ/state/$key.pid" "$HQ/state/$key.orphan" "$HQ/state/$key.waitmerge" "$HQ/state/$key.syncbase"
+  rm -f "$HQ/state/$key.id" "$HQ/state/$key.summary" "$HQ/state/$key.conflicts" "$HQ/state/$key.hookfail" "$HQ/state/$key.runner" "$HQ/state/$key.pid" "$HQ/state/$key.orphan" "$HQ/state/$key.maxturns" "$HQ/state/$key.waitmerge" "$HQ/state/$key.syncbase"
   log "$key dọn worktree ($st)"
 }
 
@@ -667,12 +674,39 @@ merge_into_epic_run() {
   return 2
 }
 
-# ---------- Telegram ----------
+# ---------- Báo tin ----------
+# Hai đường riêng:
+#   notify "tin"     mọi sự kiện của hệ thống -> khung chat planner (lib/planner-events.py), planner tự xử lý.
+#                    Ghi "[dự án]" ở đầu tin để đúng planner nhận; không ghi thì mọi planner nhận.
+#   tell_user "tin"  báo người dùng qua Telegram: chỉ khi planner không tự quyết được (ahq escalate, ahq notify) hoặc
+#                    chính planner không nhận được tin. Chưa cài Telegram thì trả lỗi để nơi gọi biết là chưa ai được báo.
+planner_env() {
+  local p
+  export HQ AHQ_URL AHQ_TMUX_P AHQ_TMUX_W MAX_WORKERS ESCALATE_AFTER_MIN IDLE_AFTER_MIN SILENT_AFTER_MIN LONG_AFTER_MIN SHIP_AFTER_MIN AUTO_MERGE
+  PLANNER_MAP=$(for p in $(project_names); do printf '%s=%s\n' "$p" "$(planner_of "$p")"; done)
+  PROJECT_DIRS=$(projects_list | awk -F'|' '{ print $1 "=" ($3 == "" ? "main" : $3) "=" $2 }')
+  export PLANNER_MAP PROJECT_DIRS
+}
 notify() {
-  if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
-    log "notify (chưa cấu hình Telegram): $*"
-    return 0
-  fi
+  local proj
+  log "$*"
+  [ -n "$AHQ_DRY_RUN" ] && return 0
+  proj=$(printf '%s\n' "$*" | sed -n '1s/^[^[]*\[\([^]]*\)\].*/\1/p')
+  ( planner_env; python3 "$HQ/lib/planner-events.py" add "$proj" "$*" ) 2>>"$HQ/logs/agent-hq.log" || log "Không xếp được tin cho planner"
+  return 0
+}
+# planner_sync: đọc thay đổi trên board, tìm chỗ đứng việc, gửi mọi tin đang chờ cho planner. Dispatcher gọi mỗi lượt.
+planner_sync() {
+  local out
+  [ -n "$AHQ_DRY_RUN" ] && return 0
+  # Token qua stdin, không đưa vào biến môi trường hay tham số
+  out=$( planner_env; printf '%s\n' "$AHQ_TOKEN" | python3 "$HQ/lib/planner-events.py" sync 2>>"$HQ/logs/agent-hq.log" )
+  [ -z "$out" ] || tell_user "⛔ $out"
+  return 0
+}
+telegram_on() { [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; }
+tell_user() {
+  telegram_on || { log "báo người dùng (chưa cài Telegram, chưa gửi được): $*"; return 1; }
   curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
     --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" \
     --data-urlencode "text=$*" \

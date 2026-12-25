@@ -13,4 +13,4 @@ if [ "$1" = "--chat-id" ]; then
   exit 0
 fi
 
-notify "$*"
+tell_user "$*"
