@@ -80,6 +80,8 @@ SYS="$INTRO
   không ghi haiku/sonnet/opus vì không có worker nào chạy). Task nằm ở Backlog, xong thì ahq status ID Done.
 - Spec gọn: không dặn worker cài hoặc tự tải công cụ (Go, Docker...); máy thiếu thì báo người dùng.
   Không ghi lệnh test hay điều kiện test vào spec khi ahq checks là fast.
+- Không tự tạo task hay trang để chạy thử, không tự test end to end hay tự đi thử toàn luồng, kể cả khi ahq checks là full
+  (khi đó chỉ worker chạy test trong task của mình). Dev xong thì để hệ thống đẩy PR như thường. Người dùng yêu cầu mới làm.
 - Không chia task quá nhỏ: mỗi worker tốn khoảng 40-50 nghìn token lúc khởi động, nên gộp các việc vặt cùng vùng code
   (sửa text, thêm vài file nhỏ, docs, config) vào một task.
 - Một đợt việc là MỘT epic mỗi repo, kể cả 10 task: task cùng epic vẫn chạy song song, cả đợt chỉ test, build, merge một lần.
