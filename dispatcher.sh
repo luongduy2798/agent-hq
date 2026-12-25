@@ -215,6 +215,8 @@ done
 
 # 5. Log của task không đổi quá LOG_KEEP_DAYS ngày thì xóa. Log chung giữ 5000 dòng cuối.
 find "$HQ/logs" -maxdepth 1 -name 'T-*' -mtime +"${LOG_KEEP_DAYS:-30}" -delete 2>/dev/null
+# Ảnh worker chụp cho task "Cần nhìn hình": giữ 7 ngày cho planner và người dùng xem
+[ ! -d "$HQ/state/shots" ] || find "$HQ/state/shots" -mindepth 1 -maxdepth 1 -name 'T-*' -mtime +7 -exec rm -rf {} + 2>/dev/null
 if [ "$(wc -l < "$HQ/logs/agent-hq.log" 2>/dev/null || echo 0)" -gt 10000 ]; then
   tail -n 5000 "$HQ/logs/agent-hq.log" > "$HQ/logs/agent-hq.log.tmp" && mv "$HQ/logs/agent-hq.log.tmp" "$HQ/logs/agent-hq.log"
 fi

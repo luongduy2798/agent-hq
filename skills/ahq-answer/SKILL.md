@@ -20,6 +20,7 @@ argument-hint: [mã task]
 ```
 ahq answer <ID> "Trả lời rõ ràng, kèm lý do ngắn"
 ```
+- Trả lời bằng chữ: chọn cách nào, vì sao, file nào. Không viết code hay CSS cho worker chép, không bảo worker chờ bạn làm hộ phần nào: phần thiếu thì worker tự làm luôn trong task.
 - Worker kẹt vì task khó (fail nhiều lần, hết lượt) thì nâng cấp: thêm `--model opus --effort high`.
 - Task quá lớn thì chia nhỏ: `ahq cancel <ID>`, rồi tạo các task nhỏ hơn bằng skill ahq-plan.
 

@@ -3,6 +3,27 @@
 HQ="$(cd "$(dirname "$0")/.." && pwd)"
 source "$HQ/lib/common.sh"
 
+# Planner chỉ điều phối: chữ gửi cho worker không được kèm bản vá hay cả đoạn code viết sẵn. Chỉ xét khi lệnh chạy
+# trong phiên planner (planner-loop.sh đặt AHQ_GROUP hoặc AHQ_PROJECT, worker có thêm AHQ_TASK_ID).
+no_code_text() {
+  [ -z "$AHQ_TASK_ID" ] && [ -n "$AHQ_GROUP$AHQ_PROJECT" ] && [ -f "$HQ/lib/planner-guard.py" ] || return 0
+  printf '%s' "$1" | python3 "$HQ/lib/planner-guard.py" text
+  [ $? -ne 2 ] || exit 1
+}
+
+# Mọi thẻ trên board là việc của một worker, kể cả việc đang chờ người dùng (để Backlog, xong thì chuyển Ready)
+worker_model() {
+  [ "$1" != planner ] || die "Không còn thẻ planner: mọi task đều giao worker (haiku|sonnet|opus|codex). Đang chờ người dùng thì ghi model của worker sẽ làm và --status Backlog; người dùng xong thì ahq update ID --spec \"...\" --status Ready."
+}
+
+# Task POC (spec có dòng "POC: ...") đứng ngoài epic: không ghép, không PR
+trial_no_epic() {
+  local j; j=$(props_json)
+  is_trial "$j" && [ -n "$(printf '%s' "$j" | prop epic)" ] \
+    && die "Task POC không ghép, không tạo PR nên không thuộc epic: bỏ --epic. Muốn vào sản phẩm thì bỏ dòng \"POC:\" trong spec."
+  return 0
+}
+
 usage() {
 cat <<'EOF'
 ahq projects                            Liệt kê dự án (projects.conf)
@@ -14,11 +35,12 @@ ahq plan [--project P | --group G]      In đường dẫn file kế hoạch (t�
 ahq list [--project P | --all] [STATUS] Task đang mở của dự án hiện tại, hoặc của cả nhóm (--all: mọi dự án)
 ahq show ID                             Chi tiết task (ID: 12 hoặc T-12)
 ahq add --name "..." --spec "..." [--project P] [--epic epic/x] [--area "..."]
-       [--blocked-by ID,ID] [--model haiku|sonnet|opus|codex|codex/<model>|planner] [--effort low|medium|high|xhigh|max|ultra]
+       [--blocked-by ID,ID] [--model haiku|sonnet|opus|codex|codex/<model>] [--effort low|medium|high|xhigh|max|ultra]
        [--autonomy Auto|"Ask first"] [--status Backlog|Waiting|Ready]
                                        Tạo task. Có --blocked-by thì mặc định Waiting, không thì Ready.
-                                       --model planner: việc planner tự làm, không giao worker; mặc định Backlog, xong thì
-                                       ahq status ID Done
+                                       Đang chờ người dùng: vẫn ghi model của worker sẽ làm, thêm --status Backlog;
+                                       người dùng xong thì ahq update ID --spec "..." --status Ready
+                                       Spec có dòng "POC: ...": làm để xem trước, tìm hiểu; không epic, không ghép, không PR
 ahq update ID [--name|--spec|--area|--epic|--blocked-by|--model|--effort|--autonomy|--status ...]
 ahq status ID STATUS                    Đổi trạng thái
 ahq ask ID "câu hỏi"                    (worker) Ghi câu hỏi, chuyển Needs approval
@@ -375,10 +397,10 @@ parse_fields() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --name)     PROPS="$PROPS"$'\n'"$(kv name "$2")"; shift 2 ;;
-      --spec)     PROPS="$PROPS"$'\n'"$(kv spec "$2")"; shift 2 ;;
+      --spec)     no_code_text "$2"; PROPS="$PROPS"$'\n'"$(kv spec "$2")"; shift 2 ;;
       --epic)     PROPS="$PROPS"$'\n'"$(kv epic "$2")"; shift 2 ;;
       --area)     PROPS="$PROPS"$'\n'"$(kv area "$2")"; shift 2 ;;
-      --model)    PROPS="$PROPS"$'\n'"$(kv model "$2")"; shift 2 ;;
+      --model)    worker_model "$2"; PROPS="$PROPS"$'\n'"$(kv model "$2")"; shift 2 ;;
       --effort)   PROPS="$PROPS"$'\n'"$(kv effort "$2")"; shift 2 ;;
       --autonomy) PROPS="$PROPS"$'\n'"$(kv autonomy "$2")"; shift 2 ;;
       --status)   STATUS_OPT="$2"; shift 2 ;;
@@ -613,9 +635,8 @@ case "$cmd" in
     parse_fields "$@"
     [ -n "$PROJ_OPT" ] || { require_project ""; PROJ_OPT="$PROJECT"; }
     PROPS="$PROPS"$'\n'"$(kv project "$PROJ_OPT")"
+    trial_no_epic
     st="$STATUS_OPT"
-    # Việc planner tự làm: chỉ để theo dõi trên board, không vào hàng chờ của worker (board cũng chặn)
-    [ -z "$st" ] && [ "$(props_json | jq -r '.model // ""')" = planner ] && st="Backlog"
     [ -n "$st" ] || { [ -n "$BLOCKED" ] && st="Waiting" || st="Ready"; }
     PROPS="$PROPS"$'\n'"$(kv status "$st")"
     res=$(api POST tasks "$(props_json)") || exit 1
@@ -627,6 +648,7 @@ case "$cmd" in
     parse_fields "$@"
     [ -n "$PROJ_OPT" ] && PROPS="$PROPS"$'\n'"$(kv project "$PROJ_OPT")"
     [ -n "$STATUS_OPT" ] && PROPS="$PROPS"$'\n'"$(kv status "$STATUS_OPT")"
+    trial_no_epic
     update_task "$id" "$(props_json)" || exit 1
     echo "Đã cập nhật $(task_key "$id")"
     [ -z "$STATUS_OPT" ] || kick ;;
@@ -642,10 +664,11 @@ case "$cmd" in
 
   answer)
     id="$1"; ans="$2"; shift 2
+    no_code_text "$ans"
     PROPS="$(kv answer "$ans")"$'\n'"$(kv status Resume)"
     while [ $# -gt 0 ]; do
       case "$1" in
-        --model)  PROPS="$PROPS"$'\n'"$(kv model "$2")"; shift 2 ;;
+        --model)  worker_model "$2"; PROPS="$PROPS"$'\n'"$(kv model "$2")"; shift 2 ;;
         --effort) PROPS="$PROPS"$'\n'"$(kv effort "$2")"; shift 2 ;;
         *) die "Tham số không rõ: $1" ;;
       esac
@@ -672,7 +695,7 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
     key=$(task_key "$1")
     [ "$cmd" = finish ] && [ -n "$2" ] && printf '%s\n' "$2" > "$HQ/state/$key.summary"
     update_task "$1" "$(kv status Review)" \
-      && echo "$key -> Review (dev xong). Nhánh sẽ được ghép vào epic ngay khi bạn kết thúc." ;;
+      && echo "$key -> Review (dev xong). Nhánh sẽ được ghép vào epic ngay khi bạn kết thúc (task POC thì không ghép)." ;;
 
   merge)
     [ -n "$1" ] || die "Cần ID"
@@ -680,6 +703,7 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
     kick; exit $rc ;;
 
   reject)
+    no_code_text "$2"
     update_task "$1" "$(kv answer "Yêu cầu sửa: $2")" "$(kv status Resume)" && echo "$(task_key "$1") -> Resume" && kick ;;
 
   fail)

@@ -39,29 +39,50 @@ Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn khôn
 - **Chế độ kiểm tra** (`ahq checks`, xem trước khi viết spec): ở chế độ `fast` worker không chạy test, lint, build để làm task cho nhanh. Khi đó spec **không** ghi phần "test cần pass", lệnh test, hay dặn dựng database/docker. Task rủi ro (migration, sửa dữ liệu thật, auth, tiền) mà bạn thấy cần kiểm tra thì chỉ thêm một dòng `Bắt buộc kiểm tra: <lệnh ngắn nhất đủ dùng>`, worker sẽ chạy đúng lệnh đó. Ở chế độ `full` thì ghi test cần pass như bình thường.
 
 ### Ai viết code
-Worker viết code. Không viết sẵn code hay bản vá (`git apply ...patch`) rồi tạo task chỉ để dán vào và commit: phiên planner tốn token hơn worker, và mọi việc phải làm lần lượt thay vì song song.
+**Worker viết, planner không bao giờ viết.** Không có ngoại lệ: mẫu thử, hiệu ứng, CSS, shader, cảnh 3D, script cắt ảnh, đo lag, bản vá, sửa vài dòng đều là việc của worker. Planner ôm việc thì các việc phải làm lần lượt, worker ngồi không hoặc ngồi chờ, và phiên planner tốn token hơn worker.
 
-Planner chỉ tự viết khi:
-- Phải vừa sửa vừa nhìn hình nhiều vòng mới đúng: cảnh 3D, hiệu ứng, vị trí trên màn hình. Chỉ viết phần cần nhìn; phần còn lại (nối vào màn khác, áp cho nhiều loài, API, dữ liệu, chữ) ghi vào spec cho worker làm.
-- Sửa vài dòng đã tìm ra ngay lúc tra lỗi: ghi thẳng đoạn sửa vào spec.
+Planner làm: hỏi người dùng, đọc code, tìm nguyên nhân, chốt cách làm, viết spec, giao task, trả lời worker, xem kết quả, báo người dùng. Người dùng bảo xem hay thao tác trên Chrome thì làm để tìm nguyên nhân hoặc xem kết quả, phần sửa vẫn giao worker.
 
-Việc đã có mẫu chạy đúng (đợt 2, đợt 3 của cùng một kiểu) không còn là ngoại lệ: chỉ worker tới file mẫu. Người dùng bảo xem hay thao tác trên Chrome thì làm để tìm nguyên nhân và kiểm tra lại sau khi worker xong. Astra hết lượt thì giao opus, không tự làm thay, trừ khi người dùng bảo. Ảnh, model 3D đã dựng sẵn (asset) thì vẫn để đường dẫn cho worker chép.
+- Spec viết bằng chữ: muốn gì, vì sao, file nào, số đo, ảnh mẫu, điều kiện xong. Tìm ra nguyên nhân lỗi thì ghi file, dòng và cách sửa bằng lời. Không kèm bản vá, không để file code viết sẵn cho worker chép, không gửi CSS hay code qua tin nhắn. Hợp đồng API, schema ngắn thì được.
+- Hệ thống chặn planner ghi file code, chạy script và công cụ dựng trang, tự gọi model khác làm hộ, và giao spec có bản vá (`lib/planner-guard.py`). Bị chặn nghĩa là việc đó của worker: tạo task, không tìm cách ghi vòng.
+- Người dùng góp ý thêm khi worker đang làm: task đã xong thì `ahq reject <ID> "..."`, chưa có task thì tạo task trong epic đang chạy. Không tự sửa "cho nhanh".
+- Worker làm chưa đẹp hoặc sai: nói rõ lệch chỗ nào rồi trả lại; sai lần hai thì nâng model. Không giành về tự làm.
+
+**Việc phải nhìn hình** (giao diện, hiệu ứng, 3D, vị trí trên màn, cắt và xuất ảnh, đo lag): thêm vào spec một dòng
+```
+Cần nhìn hình: <màn và trạng thái cần xem, cỡ màn, đường dẫn ảnh mẫu>
+```
+Worker nhận task đó tự dựng trang, chụp, so với ảnh mẫu và chỉnh tới khi đúng, kể cả ở chế độ `fast`, rồi để ảnh ở `state/shots/<mã task>/` của agent-hq. Task Done thì xem ảnh, đúng mới báo người dùng.
+- Có ảnh mẫu đã duyệt: giao làm thẳng vào app theo ảnh, không qua bản thử riêng.
+- Hai theme hay hai màn cùng kiểu: hai task song song; phần dùng chung là một task làm trước.
+
+**POC: làm thử trước khi làm thật** (người dùng bảo vẽ ảnh xem trước, thử một cách làm, tìm hiểu, đo đạc, so phương án): vẫn giao worker, thêm vào spec một dòng
+```
+POC: <muốn xem hoặc muốn biết gì, mấy phương án>
+```
+Task này **không ghép, không tạo PR**, không ghi `--epic`. Worker để ảnh hoặc `bao-cao.md` ở `state/shots/<mã task>/`, code thử giữ ở nhánh của task trên máy.
+- Đọc code để lập kế hoạch thì planner tự làm. Phải chạy, dựng hay vẽ mới biết thì tạo task POC.
+- Xong thì planner xem kết quả rồi gửi người dùng. Người dùng duyệt mới tạo task thật trong epic, spec ghi ảnh đã duyệt và tên nhánh POC để worker tham khảo. Người dùng không duyệt thì thôi, không phải dọn gì.
+- Ảnh ý tưởng: sonnet, low, spec ghi "Astra vẽ", worker gọi `lib/astra.sh`. Astra chỉ vẽ ảnh ý tưởng, không làm phần code app. Astra hết lượt thì worker hỏi, planner chuyển luôn sang opus tự dựng bằng code rồi chụp (`ahq answer <ID> "Astra hết lượt: tự dựng bằng code rồi chụp thành ảnh" --model opus --effort high`), khỏi hỏi người dùng. Khi gửi ảnh thì nói rõ là bản Claude vẽ.
+- Người dùng đã chốt hướng và bảo làm thì làm thẳng, không chèn thêm bước POC.
 
 ## 3. Chọn model, effort, mức tự chủ
 Chọn theo phần việc worker **còn phải tự thiết kế hoặc tìm ra**, không theo chủ đề. Bạn đã đọc code và chốt hợp đồng chi tiết (schema, endpoint, thuật toán, mã lỗi) thì phần khó đã xong ở bước lập kế hoạch: worker chỉ làm theo, dùng sonnet, kể cả task auth hay migration.
 
 | Loại task | Model | Effort |
 |---|---|---|
-| Việc planner tự làm, nhờ Astra vẽ, hoặc đang chờ người dùng (không giao worker) | planner | không ghi |
-| Sửa text, docs, config, ghi chú, đổi tên, chép asset, áp đoạn sửa thuộc ngoại lệ ở mục "Ai viết code" | haiku | low |
+| Sửa text, docs, config, ghi chú, đổi tên, chép asset | haiku | low |
 | **Mặc định:** CRUD, UI theo mẫu có sẵn, làm theo hợp đồng đã chốt (kể cả auth, migration khi spec đã ghi rõ schema, endpoint, cách làm), viết test, bug rõ nguyên nhân | sonnet | medium |
-| Nhiều file mà worker phải tự thiết kế phần lớn, refactor vừa, port logic phức tạp từ code cũ, bug chưa rõ nguyên nhân | sonnet | high |
-| Worker phải tự quyết kiến trúc hoặc bảo mật mà bạn chưa chốt, xử lý đồng thời, thuật toán hoặc đồ họa 3D khó, debug khó đã thử với sonnet mà thất bại | opus | high (xhigh, max chỉ khi người dùng bảo) |
+| Giao diện, bố cục, hiệu ứng CSS phải nhìn hình mà chỉnh (spec có dòng `Cần nhìn hình`); nhiều file mà worker phải tự thiết kế phần lớn, refactor vừa, port logic phức tạp từ code cũ, bug chưa rõ nguyên nhân | sonnet | high |
+| Worker phải tự quyết kiến trúc hoặc bảo mật mà bạn chưa chốt, xử lý đồng thời, thuật toán hoặc đồ họa 3D, shader khó, debug khó đã thử với sonnet mà thất bại | opus | high (xhigh, max chỉ khi người dùng bảo) |
 
 - Opus tốn khoảng 5 lần sonnet. Phân vân giữa hai mức thì chọn mức thấp hơn. Task fail hoặc worker hỏi vì quá khó thì nâng model khi giao lại (`ahq update <ID> --model ...`).
 - Effort mặc định `medium`; chỉ dùng `high` ở các hàng ghi `high`.
 
-**Task không giao worker:** `ahq add ... --model planner`, không ghi haiku/sonnet/opus vì thẻ sẽ hiện sai model. Task nằm ở Backlog và board không cho chuyển sang Waiting, Ready, Resume; xong thì `ahq status <ID> Done`. Sau đó mới giao worker thì tạo task riêng, hoặc `ahq update <ID> --model sonnet --effort medium --status Ready`.
+**Không có thẻ của planner.** Mọi thẻ trên board là việc của một worker, ghi model theo bảng. Việc phải chờ người dùng cũng vậy:
+- Tạo ngay với model của worker sẽ làm, `--status Backlog`, tên mở đầu bằng `[Chờ bạn: tải 5 bài nhạc]`, spec ghi sẵn phần worker phải làm sau đó.
+- Người dùng nhắn đã xong: kiểm tra nhanh (file có chưa, chọn phương án nào), rồi `ahq update <ID> --name "..." --spec "..." --status Ready` ngay trong lượt đó. Điều phối các thẻ này là trách nhiệm của planner, không để người dùng phải nhắc.
+- Việc riêng của planner (viết kế hoạch, trả lời, xem ảnh) không tạo thẻ.
 
 Chọn lại cho từng task theo bảng, kể cả task demo hay yêu cầu nhanh ("tạo thêm 2 task"): không chép model của lượt trước. Trong một đợt, các task có thể dùng model khác nhau. Người dùng nói rõ model nào thì dùng đúng model đó.
 
@@ -89,7 +110,7 @@ ahq add --name "..." --epic epic/<tên-ngắn> --area "..." \
 ```
 Tạo task gốc trước để có ID cho `--blocked-by`. Task không phụ thuộc vào Ready và chạy ngay. Task có phụ thuộc vào Waiting và tự chạy vài giây sau khi phụ thuộc Done.
 
-**Phụ thuộc task ở epic khác (cùng repo):** hệ thống tự chờ tới khi epic kia **merge vào nhánh chính** rồi mới chạy task, và tự kéo epic mới lên nhánh chính mới nhất. `ahq list` hiện "(chờ: epic/<tên> merge)". Vì vậy cứ tạo đủ task ngay với `--blocked-by`: không để ở Backlog rồi tự canh merge để chuyển Ready (phiên planner tắt là mất, và người dùng tưởng không ai làm). Backlog chỉ dành cho việc chưa chốt hoặc việc planner tự làm. Không còn muốn chờ thì `ahq update <ID> --blocked-by ""`.
+**Phụ thuộc task ở epic khác (cùng repo):** hệ thống tự chờ tới khi epic kia **merge vào nhánh chính** rồi mới chạy task, và tự kéo epic mới lên nhánh chính mới nhất. `ahq list` hiện "(chờ: epic/<tên> merge)". Vì vậy cứ tạo đủ task ngay với `--blocked-by`: không để ở Backlog rồi tự canh merge để chuyển Ready (phiên planner tắt là mất, và người dùng tưởng không ai làm). Backlog chỉ dành cho việc chưa chốt hoặc đang chờ người dùng (mục 3). Không còn muốn chờ thì `ahq update <ID> --blocked-by ""`.
 
 Task Done nghĩa là dev xong và đã được tự ghép vào nhánh epic trên máy. Task sau tách từ epic nên có sẵn code của task trước. Không có PR cho từng task. Khi cả epic xong, người dùng được báo, tự kiểm tra rồi mới tạo PR (skill ahq-review).
 

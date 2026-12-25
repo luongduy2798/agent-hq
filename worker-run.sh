@@ -157,6 +157,17 @@ if [ "$CHECKS" = fast ]; then
 else
   CHECK_INFO="Kiểm tra: ĐẦY ĐỦ. Chạy test, lint, build liên quan, sửa tới khi pass. Lệnh test: ${TEST_CMD:-tự tìm trong repo}"
 fi
+# Spec có dòng "Cần nhìn hình: ...": worker tự chụp và chỉnh cho đúng (planner không dựng hình hộ), kể cả ở chế độ nhanh
+TRIAL=""; is_trial "$page" && TRIAL=1
+if [ -n "$TRIAL" ] || printf '%s\n' "$SPEC" | grep -qE '^[[:space:]*-]*Cần nhìn hình[*]*:'; then
+  SHOTS="$HQ/state/shots/$KEY"; mkdir -p "$SHOTS"
+  CHECK_INFO="$CHECK_INFO
+Nhìn hình: spec có dòng \"Cần nhìn hình\" hoặc \"POC\" nên nếu kết quả là hình thì bạn PHẢI tự xem kết quả bằng mắt trước khi báo xong; dòng này đè lên lệnh cấm chụp màn hình và cấm build ở chế độ NHANH (chỉ phần cần để dựng trang xem). Cách làm: mục \"Nhìn hình\" trong quy trình worker. Thư mục lưu ảnh cuối: $SHOTS"
+fi
+if [ -n "$TRIAL" ]; then
+  CHECK_INFO="$CHECK_INFO
+POC: task này làm ra để người dùng xem hoặc để tìm hiểu, KHÔNG vào sản phẩm: hệ thống không ghép nhánh, không tạo PR. Kết quả là ảnh, hoặc báo cáo ngắn bao-cao.md, để trong $SHOTS. Code trong worktree chỉ cần đủ để ra kết quả. Cách làm: mục \"POC\" trong quy trình worker."
+fi
 
 INFO="Task $KEY: $NAME
 Dự án: $PROJECT ($REPO_DIR)
@@ -453,7 +464,9 @@ make_pr() {
     fi
   fi
 }
-if [ "$STATUS" = "Done" ] && [ "${AUTO_PR:-1}" = 1 ]; then
+if [ "$STATUS" = "Done" ] && is_trial "$(get_task "$ID")"; then
+  notify "👀 [$PROJECT] $KEY xong bản POC: $NAME. Kết quả ở $HQ/state/shots/$KEY (không ghép, không tạo PR)."
+elif [ "$STATUS" = "Done" ] && [ "${AUTO_PR:-1}" = 1 ]; then
   # PR của epic đẩy ở nền (xếp hàng, chạy test, build vài phút): cửa sổ worker đóng ngay để nhường chỗ cho task khác.
   # Lượt nền chết giữa chừng thì ahq _auto-merge chạy lại. Task không có epic push từ chính worktree của nó nên chạy tại chỗ.
   # Chỉ đẩy khi cả epic đã hết task mở (cờ .done do epic_check_done đặt lúc ghép): đẩy theo từng task thì mỗi task lại chạy

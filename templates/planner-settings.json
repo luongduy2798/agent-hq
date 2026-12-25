@@ -46,5 +46,18 @@
       "Edit(**/.claude/settings*.json)"
     ]
   },
-  "crossSessionInbound": "accept"
+  "crossSessionInbound": "accept",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|NotebookEdit|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 __HQ__/lib/planner-guard.py"
+          }
+        ]
+      }
+    ]
+  }
 }

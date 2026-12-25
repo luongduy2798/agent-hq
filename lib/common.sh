@@ -552,6 +552,9 @@ merge_into_epic() {
   [ "$rc" = 9 ] && rc=1
   return $rc
 }
+# is_trial TASK_JSON: task POC (spec có dòng "POC: ..."): làm ra cho người dùng xem hoặc để tìm hiểu, không ghép, không PR
+is_trial() { printf '%s' "$1" | prop spec | grep -qE '^[[:space:]*-]*POC[*]*:'; }
+
 # merge_into_epic_run ID EPIC_ĐANG_KHÓA: squash-merge nhánh task vào epic/<x> trên máy và tự đổi trạng thái task.
 # Trả 0 khi Done, 2 khi trả về worker hoặc cần người xem, 1 khi lỗi, 9 khi task vừa bị đổi sang epic khác.
 merge_into_epic_run() {
@@ -566,6 +569,20 @@ merge_into_epic_run() {
   load_project "$proj"
   twt="$HQ/worktrees/$key"
   summary=$(cat "$HQ/state/$key.summary" 2>/dev/null)
+
+  # Task POC: giữ nhánh trên máy (người dùng duyệt thì task thật lấy từ đó), không ghép, không PR
+  if is_trial "$task"; then
+    if [ -d "$twt" ] && [ -n "$(git -C "$twt" status --porcelain)" ]; then
+      git -C "$twt" add -A && git -C "$twt" -c core.hooksPath=/dev/null commit -q -m "$key: bản POC, chưa ghép" \
+        || { echo "$key: không lưu được bản POC vào nhánh $branch" >&2; return 1; }
+    fi
+    rm -f "$HQ/state/$key.conflicts" "$HQ/state/$key.hookfail"
+    update_task "$id" "$(kv epic "")" "$(kv status Done)" || return 1
+    log "$key xong bản POC (nhánh $branch, không ghép)"
+    echo "$key xong bản POC: giữ ở nhánh $branch, không ghép, không tạo PR"
+    [ -z "$epic" ] || epic_check_done "$proj" "$epic"
+    return 0
+  fi
 
   [ -n "$branch" ] && git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$branch" \
     || { echo "$key: không thấy nhánh '$branch' trên máy" >&2; return 1; }

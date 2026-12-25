@@ -121,7 +121,7 @@ Backlog ─(planner viết spec)─▶ Waiting ─(phụ thuộc Done)─▶ Rea
   - Log `logs/T-*` không đổi quá `LOG_KEEP_DAYS` ngày (mặc định 30) bị xóa; `logs/agent-hq.log` giữ 5000 dòng cuối.
   - Giữ lại để vẫn còn ngữ cảnh: task trên board (spec, câu hỏi, trả lời, lịch sử), commit squash trong nhánh chính ("T-n: tên" kèm tóm tắt), PR trên GitHub, file kế hoạch, `logs/T-<số>.log`, transcript của worker (`~/.claude/projects`). `ahq reject` một task đã dọn sẽ tạo lại worktree cùng đường dẫn nên worker vẫn resume được.
 - **Resume** chạy lại worker bằng `--resume <session>`, nên worker nhớ những gì đã làm. Planner có thể nâng model khi trả lời.
-- **Backlog** là task nháp (tạo trên web) hoặc việc planner tự làm (model `planner`, nhãn "Planner" trên board). Dispatcher không động tới; board không cho chuyển task `planner` sang Waiting, Ready, Resume.
+- **Backlog** là task nháp (tạo trên web) hoặc việc đang chờ bạn. Mọi thẻ đều ghi model của worker sẽ làm, không có thẻ của planner (`ahq` từ chối `--model planner`). Bạn làm xong phần của mình thì nhắn planner, planner cập nhật spec và chuyển Ready. Dispatcher không động tới Backlog.
 - Dispatcher nhận task có điều kiện (`expect_status`): nếu bạn vừa kéo task sang cột khác trên web thì nó bỏ qua, không chạy trùng.
 - Câu hỏi chờ quá `ESCALATE_AFTER_MIN` phút mà chưa ai xử lý thì dispatcher tự báo Telegram.
 - Worker không được push, tạo hay merge PR, đụng vào nhánh epic, hay tự đổi trạng thái task ngoài `ahq finish/ask/fail` (chặn bằng `templates/worker-settings.json`). Việc ghép vào epic do script làm, có khóa repo nên nhiều worker xong cùng lúc không đụng nhau.
@@ -134,10 +134,14 @@ Mỗi worker Claude nạp khoảng 40-50 nghìn token lúc khởi động (syste
 - **Chế độ kiểm tra `WORKER_CHECKS`** (Cài đặt của app: "Kiểm tra khi worker làm task", xem bằng `ahq checks`):
   - `full` (mặc định): worker chạy test, lint, build và sửa tới khi pass trước khi báo xong.
   - `fast` (đang phát triển): worker không chạy test, lint, build hay typecheck, không viết test mới, không dựng database, không chụp màn hình; chỉ đọc lại diff, commit rồi báo xong. Task rủi ro thì planner ghi `Bắt buộc kiểm tra: <lệnh>` trong spec, worker chạy đúng lệnh đó. `/ahq-review` cũng không chạy test trừ khi bạn bảo.
+  - Spec có dòng `POC: ...` (vẽ ảnh xem trước, thử cách làm, tìm hiểu): worker để ảnh hoặc `bao-cao.md` ở `state/shots/<mã task>/`, task Done mà không ghép, không tạo PR. Code thử giữ ở nhánh `task/...` trên máy; duyệt thì tạo task thật.
+  - Spec có dòng `Cần nhìn hình: ...` (giao diện, hiệu ứng, 3D): worker tự dựng trang, chụp, so với ảnh mẫu và chỉnh, kể cả ở chế độ `fast`. Ảnh cuối nằm ở `state/shots/<mã task>/`, giữ 7 ngày.
   - Đổi có hiệu lực ngay với lần chạy worker tiếp theo.
 - **Hết giới hạn sử dụng Claude** (5 giờ hoặc theo tuần): worker đang chạy dừng lại, task về Resume (không hỏi planner), và dispatcher không mở worker Claude mới tới giờ reset ghi trong câu báo (`state/claude-limit`, báo Telegram một lần). Task Codex vẫn chạy. Tới giờ reset, task đang dở tự chạy tiếp cùng phiên.
 
-Model chọn theo phần việc worker còn phải tự quyết (bảng trong skill ahq-plan), không theo chủ đề: planner đã đọc code và chốt hợp đồng chi tiết thì worker chỉ làm theo, mặc định sonnet/medium (kể cả task auth, migration); việc nhẹ dùng haiku; planner không tự viết sẵn code rồi giao haiku dán vào, trừ việc phải vừa sửa vừa nhìn hình hoặc sửa vài dòng; opus chỉ khi worker phải tự quyết kiến trúc hoặc làm phần thật khó. Codex chỉ dùng khi người dùng bảo.
+Model chọn theo phần việc worker còn phải tự quyết (bảng trong skill ahq-plan), không theo chủ đề: planner đã đọc code và chốt hợp đồng chi tiết thì worker chỉ làm theo, mặc định sonnet/medium (kể cả task auth, migration); việc nhẹ dùng haiku; planner không bao giờ viết code (xem bên dưới); opus chỉ khi worker phải tự quyết kiến trúc hoặc làm phần thật khó. Codex chỉ dùng khi người dùng bảo.
+
+**Planner không viết code.** Planner chỉ lên kế hoạch và điều phối; mọi thứ có code, kể cả mẫu thử, hiệu ứng, CSS, script, là việc của worker. Hook `lib/planner-guard.py` (khai trong `templates/planner-settings.json`) chặn planner ghi file code, áp bản vá, chạy script hay công cụ dựng trang, tự gọi Codex hoặc `claude -p`, gửi code qua tin nhắn; `ahq add/update/answer/reject` chạy từ planner từ chối nội dung có bản vá hoặc quá 12 dòng code. Hook chặn việc vô ý làm thay worker, không phải hàng rào bảo mật.
 
 ## Worker Codex
 Task có model `codex` được làm bằng Codex CLI trên máy (`codex exec`) thay cho Claude, dùng model và tài khoản trong `~/.codex/config.toml`. Model `codex/<slug>` chạy một model Codex cụ thể (vd `codex/gpt-6.2-astra`). 

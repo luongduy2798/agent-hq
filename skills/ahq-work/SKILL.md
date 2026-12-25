@@ -18,7 +18,15 @@ Lệnh quản lý task: `ahq`. `$AHQ_TASK_ID` là ID task của bạn.
 3. Kiểm tra theo dòng **Kiểm tra** ở đầu prompt:
    - **ĐẦY ĐỦ:** chạy test, lint và build liên quan, sửa tới khi pass. Thêm test cho phần mới khi hợp lý.
    - **NHANH** (đang phát triển, ưu tiên tốc độ): không chạy test, lint, build hay typecheck, không viết test mới, không cài công cụ hay dựng database, không chụp màn hình. Chỉ đọc lại diff của mình cho chắc không sót lỗi rõ ràng. Tóm tắt khi báo xong ghi "chưa chạy test". Chế độ này đè lên mọi yêu cầu chạy test, lint, build, dựng database hay docker ghi trong mô tả task. Ngoại lệ duy nhất: spec có dòng `Bắt buộc kiểm tra: <lệnh>` thì chạy đúng lệnh đó.
-   - Ảnh chụp màn hình (chỉ ở chế độ ĐẦY ĐỦ, task giao diện và thật cần): tối đa 3 ảnh, thu nhỏ trước khi đọc (`sips -Z 800 <ảnh>`), vì mỗi ảnh nằm lại trong ngữ cảnh và tốn token ở mọi lượt sau.
+   - **Nhìn hình** (đầu prompt có dòng `Nhìn hình`): tự xem kết quả bằng mắt và chỉnh tới khi đúng, không chờ planner vẽ hay viết CSS hộ.
+     1. Dựng trang chỉ gồm màn cần xem với dữ liệu giả, trong thư mục tạm (không commit); hoặc chạy dev server ở cổng riêng, không dùng cổng mặc định. `node_modules` có thể là liên kết tới repo chính nên đặt cache của công cụ (vd `cacheDir` của vite) ra thư mục tạm.
+     2. Chụp bằng trình duyệt headless có sẵn trên máy (macOS: `~/Library/Caches/ms-playwright`), không cài thêm. Mỗi lúc chỉ mở một trình duyệt.
+     3. Thu nhỏ rồi mới đọc (`sips -Z 800 <ảnh>`), gộp nhiều trạng thái vào một ảnh khi được: mỗi ảnh nằm lại trong ngữ cảnh và tốn token ở mọi lượt sau. So với ảnh mẫu trong spec, sửa, chụp lại. Khoảng 6 vòng mà vẫn lệch thì dừng, ghi rõ lệch chỗ nào.
+     4. Lưu tối đa 4 ảnh cuối vào thư mục ghi ở đầu prompt, tên file nói rõ màn và trạng thái; ghi đường dẫn trong tóm tắt.
+     5. Tắt dev server, trình duyệt bạn đã mở (đúng tiến trình của bạn), xoá trang tạm.
+     Chỉ xem màn và trạng thái spec nêu, không đi thử toàn luồng.
+   - **POC** (đầu prompt có dòng `POC`): kết quả là thứ để người dùng xem, không vào sản phẩm. Để ảnh (tối đa 4 mỗi phương án) hoặc `bao-cao.md` ngắn vào thư mục ở dòng đó. Không cần dọn code, viết test hay docs. Spec bảo Astra vẽ: ghi yêu cầu vào `task.md` trong một thư mục tạm, chạy nền `bash ~/agent-hq/lib/astra.sh <thư mục> medium [ảnh mẫu...]` (10 đến 30 phút), rồi tự mở trang nó dựng và chụp. Lệnh báo ASTRA HẾT LƯỢT (mã 9) thì `ahq ask` ngay rồi dừng, không tự vẽ thay. Xong thì `ahq finish`, rồi nhắn planner bằng SendMessage đường dẫn kết quả và 1-2 câu nhận xét.
+   - Không có dòng `Nhìn hình`: chế độ ĐẦY ĐỦ chỉ chụp khi là task giao diện và thật cần, tối đa 3 ảnh, thu nhỏ trước khi đọc; chế độ NHANH không chụp.
 4. Commit hết thay đổi với message rõ ràng (`git add -A && git commit -m "..."`). Worktree phải sạch.
 5. Báo xong: `ahq finish $AHQ_TASK_ID "<tóm tắt 1-3 dòng: đã làm gì, cách test, điểm cần để ý>"`. Tóm tắt này thành nội dung commit trên epic.
 6. Kết thúc. Không push, không tạo PR, không cần nhắn planner.
@@ -42,7 +50,7 @@ Cách hỏi:
 
 ## Không bao giờ
 - Push, tạo hoặc merge PR. Checkout, commit hay merge vào nhánh epic hoặc nhánh chính (hệ thống tự ghép).
-- Sửa file ngoài thư mục worktree hiện tại.
+- Sửa file ngoài thư mục worktree hiện tại (trừ thư mục lưu ảnh ở dòng `Nhìn hình` và thư mục tạm).
 - Ghi vào repo chính của dự án (dòng "Repo chính" ở đầu prompt), kể cả `node_modules`. Hệ thống tự chuẩn bị `node_modules` cho worktree (thường là liên kết chỉ đọc tới repo chính, xem dòng node_modules ở đầu prompt): không tự symlink, không chạy `npm install`/`npm ci` (yarn, pnpm). Thêm, gỡ gói đã được duyệt thì chỉ sửa file lock: `npm install --package-lock-only <gói>` (pnpm: `--lockfile-only`), không chờ người dùng cài giùm. Thư viện ngoài kế hoạch thì dừng lại và hỏi.
 - Bỏ qua hook git của repo (`git commit --no-verify`): commit bị hook chặn (vd eslint) thì sửa lỗi rồi commit lại. Hook cũng chạy khi task được ghép vào epic; lỗi ở đó làm task bị trả về.
 - Tắt test, hoặc sửa test cho pass mà không sửa nguyên nhân. Ở chế độ ĐẦY ĐỦ: bỏ qua bước kiểm tra.
