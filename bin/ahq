@@ -279,7 +279,7 @@ epic_auto_fix() {
   case "$out" in
     "Đã tạo "*)
       echo "$((n + 1)) $((total + 1)) $main" > "$st.autofix"
-      notify "🔧 [$PROJECT] Không tự merge được epic/$name: $why. $out (tự sửa vòng $((total + 1)), tối đa $AUTO_FIX_MAX vòng mỗi lần nhánh chính đổi)" ;;
+      notify -q "🔧 [$PROJECT] Không tự merge được epic/$name: $why. $out (tự sửa vòng $((total + 1)), tối đa $AUTO_FIX_MAX vòng mỗi lần nhánh chính đổi)" ;;
     *) notify "⚠️ [$PROJECT] Không tự merge được epic/$name: $why. $out" ;;
   esac
 }

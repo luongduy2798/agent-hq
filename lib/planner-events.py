@@ -4,12 +4,14 @@
 Planner là người quản lý: phải biết hết việc gì vừa xảy ra và tự xử lý. Người dùng chỉ nghe planner báo khi có việc
 planner không tự quyết được. Không dùng model AI, không phụ thuộc Telegram.
 
-  planner-events.py add DỰ_ÁN "tin"   xếp một tin (dự án trống: mọi planner). lib/common.sh notify() gọi.
+  planner-events.py add DỰ_ÁN "tin"   xếp một tin cần gửi ngay (dự án trống: mọi planner). lib/common.sh notify() gọi.
+  planner-events.py add-quiet ...     như trên, tin chỉ để biết (notify -q).
   planner-events.py sync              (dispatcher, mỗi lượt; token board ở stdin) đọc thay đổi trên board, tìm chỗ
                                       đứng việc, rồi gõ các tin đang chờ vào ô nhập của planner thành một tin nhắn.
 
-Tin nằm ở state/tell/<planner>/, mỗi tin một file, gửi được mới xóa. Dòng đầu "+": cần gửi ngay ở lượt này; "-": việc
-bình thường (vd task bắt đầu chạy), đi kèm tin "+" tiếp theo để không tốn một lượt của planner chỉ để đọc nó.
+Tin nằm ở state/tell/<planner>/, mỗi tin một file, gửi được mới xóa. Dòng đầu "+": có việc phải xử lý hoặc có
+kết quả để báo người dùng (kẹt, lỗi, câu hỏi, người dùng sửa trên web, đã merge), gửi ngay; "-": mọi thứ đang chạy êm
+(task chạy, xong, đang tạo PR), không nhắn riêng mà đi kèm tin "+" tiếp theo.
 Việc do chính planner làm (X-AHQ-Actor: planner) thì không báo lại.
 """
 import calendar
@@ -52,8 +54,8 @@ LOW = 10 * 60                               # ít worker chạy trong khi còn v
 MIN_BUSY = min(3, MAX_WORKERS)
 
 HEAD = "[Hệ thống agent-hq tự động báo, không phải người dùng]"
-TAIL = ("Bạn là quản lý: việc kẹt, lỗi thì tự xử lý xong ngay trong lượt này. Chỉ nhắn người dùng khi không tự quyết được, "
-        "hoặc có kết quả họ đang chờ. Không có gì phải làm thì trả lời một chữ: ok.")
+TAIL = "Không có gì phải làm thì trả lời: ok."
+QUIET_MAX = 12                              # số tin "chỉ để biết" tối đa đi kèm, lấy tin mới nhất
 WHO = {"web": "trên web", "cli": "từ app hoặc terminal", "worker": "worker", "dispatcher": "hệ thống"}
 HUMAN = ("web", "cli")
 
@@ -140,6 +142,10 @@ def describe(task, events):
     """(tin, cần gửi ngay) cho các sự kiện mới của một task; None nếu không có gì để báo."""
     chain, notes, who, urgent, cost = [], [], [], False, ""
     status = task.get("status")
+    # Task trong epic xong thì chưa có gì để làm: tin merge của cả epic mới là lúc báo. Task lẻ thì đây là tin cuối;
+    # bản POC có tin riêng (worker-run.sh)
+    trial = re.search(r"^[\s*-]*POC\**:", task.get("spec") or "", re.M)
+    act = ("Failed", "Needs approval") + (() if task.get("epic") or trial else ("Done",))
     for e in events:
         actor, kind, detail = e.get("actor"), e.get("kind"), e.get("detail") or ""
         if actor == "planner":
@@ -153,7 +159,7 @@ def describe(task, events):
             if not chain or chain[-1] != a:
                 chain.append(a)
             chain.append(b)
-            urgent = urgent or b in ("Done", "Failed", "Needs approval", "Cancelled")
+            urgent = urgent or (b == status and b in act)
         elif kind == "question":
             if status in ("Needs approval", "Failed"):
                 notes = [n for n in notes if not n.startswith(("câu hỏi: ", "lý do: "))]
@@ -458,9 +464,26 @@ def read_input(planner):
     return input_text(r.stdout.decode("utf-8", "replace")) if r.returncode == 0 else None
 
 
+def compose(items):
+    """Các dòng của một tin nhắn: việc cần xử lý trước, rồi việc chỉ để biết (mỗi task một dòng mới nhất)."""
+    urgent = [t[1:] for t in items if t.startswith("+")]
+    quiet, seen = [], set()
+    for t in reversed([t[1:] for t in items if not t.startswith("+")]):
+        key = re.match(r"(?:\[[^\]]*\] )?(T-\d+) ", t)
+        if key and key.group(1) in seen:
+            continue
+        seen.add(key.group(1) if key else t)
+        quiet.append(flat(t, 220))
+    more = len(quiet) - QUIET_MAX
+    quiet = quiet[:QUIET_MAX][::-1]
+    if quiet:
+        quiet.insert(0, "Để biết thêm, không cần làm gì%s:" % (" (bỏ bớt %d tin cũ hơn)" % more if more > 0 else ""))
+    return ["• " + x for x in urgent] + quiet[:1] + ["- " + x for x in quiet[1:]]
+
+
 def deliver(planner, lines):
     target = "planner:" + planner
-    rows = [HEAD] + ["• " + x for x in lines] + [TAIL]
+    rows = [HEAD] + lines + [TAIL]
     for n, row in enumerate(rows):
         if n and tmux(SOCK_P, "send-keys", "-t", target, "C-j").returncode:
             return False
@@ -503,17 +526,17 @@ def flush(st, now=None):
                 print("planner-%s không nhận được tin của hệ thống đã %s: %s" % (planner, ago(now - oldest), why))
             continue
         late.pop(planner, None)
-        batch = items[:15]
-        if deliver(planner, [t[1:] for _, t in batch]):
-            for p, _ in batch:
+        lines = compose([t for _, t in items])
+        if deliver(planner, lines):
+            for p, _ in items:
                 os.remove(p)
-            log("báo planner-%s %d tin: %s" % (planner, len(batch), flat(" | ".join(t[1:90] for _, t in batch), 400)))
+            log("báo planner-%s %d tin: %s" % (planner, len(items), flat(" | ".join(x[:90] for x in lines), 400)))
 
 
 def main():
     pmap = planner_map()
-    if sys.argv[1:2] == ["add"] and len(sys.argv) == 4:
-        return add_for(sys.argv[2], sys.argv[3], pmap)
+    if sys.argv[1:2] in (["add"], ["add-quiet"]) and len(sys.argv) == 4:
+        return add_for(sys.argv[2], sys.argv[3], pmap, sys.argv[1] == "add")
     if sys.argv[1:] != ["sync"]:
         sys.exit(__doc__)
     os.makedirs(TELL, exist_ok=True)

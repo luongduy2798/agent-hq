@@ -129,7 +129,7 @@ query_status "In progress" | jq -r '.[] | "\(.id) \(.session_id // "")"' | while
   else
     to=Ready; [ -n "$sid" ] && to=Resume
     set_status "$id" "$to" "In progress" >/dev/null 2>&1 || continue
-    log "$key worker chết giữa chừng -> $to"; notify "⚠️ $key: worker chết giữa chừng, tự chạy lại ($to)"
+    log "$key worker chết giữa chừng -> $to"; notify -q "⚠️ $key: worker chết giữa chừng, tự chạy lại ($to)"
   fi
   echo "$n" > "$HQ/state/$key.orphan"; rm -f "$pidf"
 done

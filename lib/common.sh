@@ -504,7 +504,7 @@ epic_check_done() {
     touch "$flag"
     log "[$proj] $epic dev xong"
     if [ "${AUTO_PR:-1}" = 1 ] && [ "${AUTO_MERGE:-0}" = 1 ]; then
-      notify "✅ [$proj] $epic dev xong, đang tạo PR vào $BASE_BRANCH và sẽ tự merge khi PR merge được (AUTO_MERGE=1). Conflict, check lỗi thì tự tạo task sửa (tối đa 3 vòng mỗi lần nhánh chính đổi)."
+      notify -q "✅ [$proj] $epic dev xong, đang tạo PR vào $BASE_BRANCH và sẽ tự merge khi PR merge được (AUTO_MERGE=1). Conflict, check lỗi thì tự tạo task sửa (tối đa 3 vòng mỗi lần nhánh chính đổi)."
     elif [ "${AUTO_PR:-1}" = 1 ]; then
       notify "✅ [$proj] $epic dev xong, đang tạo PR vào $BASE_BRANCH (không tự merge). Tab Epic: Mở PR để merge; PR chưa merge được thì Kiểm tra, Sửa."
     else
@@ -678,6 +678,7 @@ merge_into_epic_run() {
 # Hai đường riêng:
 #   notify "tin"     mọi sự kiện của hệ thống -> khung chat planner (lib/planner-events.py), planner tự xử lý.
 #                    Ghi "[dự án]" ở đầu tin để đúng planner nhận; không ghi thì mọi planner nhận.
+#   notify -q "tin"  hệ thống đang tự lo, planner chỉ cần biết: không nhắn riêng, đi kèm tin sau.
 #   tell_user "tin"  báo người dùng qua Telegram: chỉ khi planner không tự quyết được (ahq escalate, ahq notify) hoặc
 #                    chính planner không nhận được tin. Chưa cài Telegram thì trả lỗi để nơi gọi biết là chưa ai được báo.
 planner_env() {
@@ -688,11 +689,12 @@ planner_env() {
   export PLANNER_MAP PROJECT_DIRS
 }
 notify() {
-  local proj
+  local proj mode=add
+  [ "$1" = -q ] && { mode=add-quiet; shift; }
   log "$*"
   [ -n "$AHQ_DRY_RUN" ] && return 0
   proj=$(printf '%s\n' "$*" | sed -n '1s/^[^[]*\[\([^]]*\)\].*/\1/p')
-  ( planner_env; python3 "$HQ/lib/planner-events.py" add "$proj" "$*" ) 2>>"$HQ/logs/agent-hq.log" || log "Không xếp được tin cho planner"
+  ( planner_env; python3 "$HQ/lib/planner-events.py" "$mode" "$proj" "$*" ) 2>>"$HQ/logs/agent-hq.log" || log "Không xếp được tin cho planner"
   return 0
 }
 # planner_sync: đọc thay đổi trên board, tìm chỗ đứng việc, gửi mọi tin đang chờ cho planner. Dispatcher gọi mỗi lượt.
