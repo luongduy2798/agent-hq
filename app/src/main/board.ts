@@ -10,6 +10,7 @@ import {
   app,
   nativeImage,
   shell,
+  systemPreferences,
 } from "electron";
 import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync, statfsSync } from "node:fs";
 import { join } from "node:path";
@@ -33,6 +34,62 @@ function sameOrigin(url: string) {
   } catch {
     return false;
   }
+}
+
+// ---------- Secure Input ----------
+// Con trỏ ở ô mật khẩu thì Chromium bật Secure Input của macOS: không app nào khác đọc được phím,
+// bộ gõ như EVKey không bỏ dấu được. WebContentsView không tự nhả khi app ra nền, cũng không nhả
+// khi ô mật khẩu biến mất. Chỉ nhả được lúc cửa sổ còn đang có focus, bằng cách đưa focus sang
+// cửa sổ chính, nên phải làm ngay TRƯỚC khi app rời đi (sự kiện blur của Electron là đã muộn).
+let host: BrowserWindow | null = null;
+let passwordFocused = false;
+/** Đã vào ô mật khẩu mà chưa chắc đã nhả (rời ô mật khẩu thôi thì chưa nhả). */
+let maybeHeld = false;
+/** Rời app lúc đang ở board: quay lại thì trả con trỏ về board. */
+let refocusBoard = false;
+
+/** Gọi trước khi app ra nền, cửa sổ bị ẩn hoặc thu nhỏ. */
+export function releaseSecureInput() {
+  // Cửa sổ đang ẩn thì bỏ qua: focus() sẽ làm nó hiện lại
+  if (!maybeHeld || !view || !host?.isVisible() || host.isMinimized()) return;
+  refocusBoard = view.webContents.isFocused() || refocusBoard;
+  host.webContents.focus();
+  maybeHeld = passwordFocused;
+}
+
+/** Nhả khi app đang ở trước: đưa focus ra ngoài một nhịp rồi trả lại cho board. */
+function bounceFocus(back: boolean) {
+  if (!view || !host?.isFocused()) return;
+  host.webContents.focus();
+  maybeHeld = passwordFocused;
+  if (!back) return;
+  // Trả lại ngay thì Chromium vẫn tưởng còn ở ô mật khẩu và bật lại
+  setTimeout(() => {
+    if (view?.getVisible() && host?.isFocused()) view.webContents.focus();
+  }, 150);
+}
+
+function watchSecureInput(win: BrowserWindow) {
+  host = win;
+  if (process.platform !== "darwin") return;
+  for (const event of [
+    "NSApplicationWillResignActiveNotification",
+    "NSApplicationWillHideNotification",
+    "NSWindowWillMiniaturizeNotification",
+  ])
+    systemPreferences.subscribeLocalNotification(event, releaseSecureInput);
+  win.on("focus", () => {
+    if (!maybeHeld && !refocusBoard) return;
+    bounceFocus(refocusBoard || !!view?.webContents.isFocused());
+    refocusBoard = false;
+  });
+}
+
+function passwordChanged(on: boolean) {
+  passwordFocused = on;
+  if (on) maybeHeld = true;
+  // App đang ở nền thì để lúc quay lại: gọi focus() lúc đó sẽ kéo app lên trước
+  else if (maybeHeld) bounceFocus(!!view?.webContents.isFocused());
 }
 
 interface BoardHooks {
@@ -60,6 +117,9 @@ export function attachBoard(win: BrowserWindow, hooks: BoardHooks) {
   ipcMain.on("boardview:external", (event) => {
     if (fromBoard(event)) openBoardExternal();
   });
+  ipcMain.on("boardview:password", (event, on) => {
+    if (view && event.sender === view.webContents) passwordChanged(on === true);
+  });
   ipcMain.handle("boardview:dispatch", (event) => {
     if (!fromBoard(event)) throw new Error("forbidden");
     return hooks.dispatch();
@@ -67,6 +127,7 @@ export function attachBoard(win: BrowserWindow, hooks: BoardHooks) {
   view.setBackgroundColor("#14110f");
   view.setVisible(false);
   win.contentView.addChildView(view);
+  watchSecureInput(win);
   const contents = view.webContents;
   contents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);
@@ -74,7 +135,9 @@ export function attachBoard(win: BrowserWindow, hooks: BoardHooks) {
   });
   // Trang mới tải: chờ board báo lại, bản board cũ không báo thì app giữ thanh công cụ của nó
   contents.on("did-start-navigation", (details) => {
-    if (details.isMainFrame && !details.isSameDocument) hooks.embedded(false);
+    if (!details.isMainFrame || details.isSameDocument) return;
+    hooks.embedded(false);
+    passwordChanged(false);
   });
   contents.on("will-navigate", (event, url) => {
     if (!sameOrigin(url)) {

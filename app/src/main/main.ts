@@ -24,6 +24,7 @@ import {
   fetchSummary,
   fetchTasks,
   openBoardExternal,
+  releaseSecureInput,
   reloadBoard,
   setBoardBounds,
   startPoller,
@@ -99,6 +100,7 @@ function createWindow() {
   win.on("close", (event) => {
     if (!quitting) {
       event.preventDefault();
+      releaseSecureInput();
       win?.hide();
     }
   });

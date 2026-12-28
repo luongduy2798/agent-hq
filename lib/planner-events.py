@@ -49,6 +49,7 @@ UNMERGED = 45 * 60                          # epic dev xong mà chưa lên nhán
 UNSTARTED = 10 * 60                         # Ready/Resume, còn chỗ trống mà không được chạy
 REPEAT, REPEAT_MAX = 15 * 60, 2 * 3600      # nhắc lại sau 15, 30, 60 rồi mỗi 120 phút tới khi hết kẹt
 UNDELIVERED = 10 * 60
+UNDELIVERED_AGAIN = 3 * 3600   # vẫn chưa gửi được thì nhắc lại người dùng
 SHIP = minutes("SHIP_AFTER_MIN", 30)        # việc đã xong phải chờ việc khác cùng epic quá lâu
 LOW = 10 * 60                               # ít worker chạy trong khi còn việc đang bắt chờ nhau
 MIN_BUSY = min(3, MAX_WORKERS)
@@ -240,7 +241,7 @@ def collect(get, st, pmap):
 
 # ---------- Đứng việc ----------
 def tmux(sock, *args):
-    return subprocess.run(["tmux", "-L", sock, "-u"] + list(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    return subprocess.run(["tmux", "-L", sock, "-u"] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           timeout=15)
 
 
@@ -487,7 +488,10 @@ def deliver(planner, lines):
     for n, row in enumerate(rows):
         if n and tmux(SOCK_P, "send-keys", "-t", target, "C-j").returncode:
             return False
-        if tmux(SOCK_P, "send-keys", "-t", target, "-l", row).returncode:
+        # "--": thiếu nó thì dòng bắt đầu bằng "-" bị tmux hiểu là tùy chọn, tin đứt giữa chừng và nằm lại trong ô nhập
+        r = tmux(SOCK_P, "send-keys", "-t", target, "-l", "--", row)
+        if r.returncode:
+            log("planner-%s: tmux không gõ được dòng tin: %s" % (planner, flat(r.stderr.decode("utf-8", "replace"), 200)))
             return False
         time.sleep(0.15)
     time.sleep(0.8)
@@ -516,9 +520,15 @@ def flush(st, now=None):
         if not any(t.startswith("+") for _, t in items):
             continue
         current = read_input(planner)
+        if current and current.startswith(HEAD[:20]):
+            # Tin của chính hệ thống còn nằm lại từ lượt trước (không phải chữ người dùng gõ dở): gửi nốt cho trống ô nhập
+            log("planner-%s: tin của hệ thống còn nằm trong ô nhập, bấm gửi nốt" % planner)
+            tmux(SOCK_P, "send-keys", "-t", "planner:" + planner, "Enter")
+            time.sleep(1.5)
+            current = read_input(planner)
         if current != "":
             oldest = min(os.path.getmtime(p) for p, t in items if t.startswith("+"))
-            if now - oldest >= UNDELIVERED and planner not in late:
+            if now - oldest >= UNDELIVERED and now - late.get(planner, 0) >= UNDELIVERED_AGAIN:
                 late[planner] = now
                 why = ("ô nhập đang có chữ gõ dở" if current else "cửa sổ chưa mở hoặc đang đứng ở một hộp thoại")
                 log("planner-%s không nhận được tin đã %s: %s" % (planner, ago(now - oldest), why))
