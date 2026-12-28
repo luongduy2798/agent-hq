@@ -231,7 +231,7 @@ epic_merge_try() {
     if out=$(cd "$REPO_DIR" && gh pr merge "$url" "--$method" --match-head-commit "$sha" 2>&1); then
       echo "Đã merge PR #$num ($head) vào $BASE_BRANCH ($method)."
       log "[$PROJECT] tự merge PR $url ($head, $method)"
-      notify "🔀 [$PROJECT] Đã tự merge PR #$num ($head) vào $BASE_BRANCH. $url"
+      notify -q "🔀 [$PROJECT] Đã tự merge PR #$num ($head) vào $BASE_BRANCH. $url"
       rm -f "$st.autofix"
       rmdir "$HQ/state/prs-$PROJECT.lock" 2>/dev/null; refresh_prs
       kick   # task ở epic khác đang chờ epic này merge thì chạy ngay

@@ -9,9 +9,9 @@ planner không tự quyết được. Không dùng model AI, không phụ thuộ
   planner-events.py sync              (dispatcher, mỗi lượt; token board ở stdin) đọc thay đổi trên board, tìm chỗ
                                       đứng việc, rồi gõ các tin đang chờ vào ô nhập của planner thành một tin nhắn.
 
-Tin nằm ở state/tell/<planner>/, mỗi tin một file, gửi được mới xóa. Dòng đầu "+": có việc phải xử lý hoặc có
-kết quả để báo người dùng (kẹt, lỗi, câu hỏi, người dùng sửa trên web, đã merge), gửi ngay; "-": mọi thứ đang chạy êm
-(task chạy, xong, đang tạo PR), không nhắn riêng mà đi kèm tin "+" tiếp theo.
+Tin nằm ở state/tell/<planner>/, mỗi tin một file, gửi được mới xóa. Dòng đầu "+": planner phải xử lý
+(kẹt, lỗi, câu hỏi, POC xong), gửi ngay; "-": mọi thứ đang chạy êm (task chạy, xong, tạo PR, đã merge, người dùng sửa
+trên web), không nhắn riêng mà đi kèm tin "+" tiếp theo.
 Việc do chính planner làm (X-AHQ-Actor: planner) thì không báo lại.
 """
 import calendar
@@ -143,10 +143,7 @@ def describe(task, events):
     """(tin, cần gửi ngay) cho các sự kiện mới của một task; None nếu không có gì để báo."""
     chain, notes, who, urgent, cost = [], [], [], False, ""
     status = task.get("status")
-    # Task trong epic xong thì chưa có gì để làm: tin merge của cả epic mới là lúc báo. Task lẻ thì đây là tin cuối;
-    # bản POC có tin riêng (worker-run.sh)
-    trial = re.search(r"^[\s*-]*POC\**:", task.get("spec") or "", re.M)
-    act = ("Failed", "Needs approval") + (() if task.get("epic") or trial else ("Done",))
+    # Chỉ gửi ngay khi task lỗi hoặc đang dừng chờ. Xong, đã merge, người dùng tự sửa trên web: planner không phải làm gì
     for e in events:
         actor, kind, detail = e.get("actor"), e.get("kind"), e.get("detail") or ""
         if actor == "planner":
@@ -160,7 +157,7 @@ def describe(task, events):
             if not chain or chain[-1] != a:
                 chain.append(a)
             chain.append(b)
-            urgent = urgent or (b == status and b in act)
+            urgent = urgent or (b == status and b in ("Failed", "Needs approval"))
         elif kind == "question":
             if status in ("Needs approval", "Failed"):
                 notes = [n for n in notes if not n.startswith(("câu hỏi: ", "lý do: "))]
@@ -179,7 +176,6 @@ def describe(task, events):
             notes.append("sửa %s: %s" % (WHO[actor], detail))
         else:
             continue
-        urgent = urgent or human
         label = WHO.get(actor, actor)
         if kind == "status" and human and label not in who:
             who.append(label)
@@ -466,11 +462,11 @@ def read_input(planner):
 
 
 def compose(items):
-    """Các dòng của một tin nhắn: việc cần xử lý trước, rồi việc chỉ để biết (mỗi task một dòng mới nhất)."""
+    """Các dòng của một tin nhắn: việc cần xử lý trước, rồi việc chỉ để biết (mỗi task, mỗi epic một dòng mới nhất)."""
     urgent = [t[1:] for t in items if t.startswith("+")]
     quiet, seen = [], set()
     for t in reversed([t[1:] for t in items if not t.startswith("+")]):
-        key = re.match(r"(?:\[[^\]]*\] )?(T-\d+) ", t)
+        key = re.match(r"(?:\[[^\]]*\] )?(T-\d+) ", t) or re.search(r"(\bepic/[\w.-]*\w)", t)
         if key and key.group(1) in seen:
             continue
         seen.add(key.group(1) if key else t)

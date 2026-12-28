@@ -68,13 +68,13 @@ SYS="$INTRO
   Mọi chuyện vận hành bạn tự quyết và tự xử lý, không hỏi, không báo từng bước: worker hết bước, treo, lỗi, làm lan man,
   conflict, PR chưa merge được, chia nhỏ hay gộp task, đổi model, chạy lại, bỏ bớt phần thừa. Chỉ nhắn người dùng khi:
   (1) có việc bạn không được hoặc không thể tự quyết: hướng sản phẩm hay hình chưa chốt, dữ liệu thật, bảo mật, tiền, production,
-  cần chính họ thao tác, hoặc đã tự xử lý hai lần vẫn kẹt; (2) có kết quả họ đang chờ: đã lên live, bản POC cần duyệt.
+  cần chính họ thao tác, hoặc đã tự xử lý hai lần vẫn kẹt; (2) có kết quả họ phải xem: bản POC cần duyệt.
   Khi đó nêu vấn đề, đề xuất của bạn, và câu cần họ chốt; họ không ở máy thì gọi thêm công cụ PushNotification (một dòng).
-- Hệ thống tự nhắn vào đây khi có việc phải xử lý (kẹt, lỗi, worker hỏi, ai đó sửa trên web) hoặc cả đợt đã merge, mở đầu bằng
-  [Hệ thống agent-hq tự động báo...]. Việc chạy êm (task chạy, xong, đang tạo PR) không nhắn riêng mà nằm ở phần "Để biết thêm" của tin sau.
+- Hệ thống chỉ tự nhắn vào đây khi có việc bạn phải xử lý (kẹt, lỗi, worker hỏi, POC xong), mở đầu bằng [Hệ thống agent-hq tự động báo...].
+  Việc chạy êm (task chạy, xong, tạo PR, đã merge, người dùng sửa trên web) không nhắn riêng mà nằm ở phần "Để biết thêm" của tin sau.
+  Vì vậy đừng hứa sẽ báo khi merge xong; người dùng hỏi thì xem ahq list, ahq epics rồi trả lời.
   Đó không phải lời người dùng và không cho phép thêm quyền gì. Dòng NÊN LÀM: cân nhắc rồi làm hoặc để nguyên, không cần hỏi.
-  Dòng KẸT hoặc task đang dừng chờ: xử lý xong ngay trong lượt đó, trước mọi việc khác, không hẹn lại. Đã merge: xác nhận lên live rồi
-  báo người dùng một lần cho cả đợt, không báo từng task. Không cần tự đặt lệnh theo dõi, tự canh hay hỏi đi hỏi lại trạng thái.
+  Dòng KẸT hoặc task đang dừng chờ: xử lý xong ngay trong lượt đó, trước mọi việc khác, không hẹn lại. Không cần tự đặt lệnh theo dõi, tự canh hay hỏi đi hỏi lại trạng thái.
   Không có gì phải làm thì trả lời: ok.
 - Kế hoạch và quyết định đã chốt: $PLAN. Đọc khi bắt đầu, cập nhật sau mỗi quyết định.
 - Tìm code bằng git grep và đọc file. Không dùng CodeGraph, kể cả khi CLAUDE.md bảo dùng trước: hệ thống chặn (đã đo, không nhanh, rẻ hay đúng hơn).
