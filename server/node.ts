@@ -38,6 +38,7 @@ function createAssets(root: string) {
     ".svg": "image/svg+xml",
     ".png": "image/png",
     ".ico": "image/x-icon",
+    ".webmanifest": "application/manifest+json",
   };
   return {
     async fetch(request: Request) {
@@ -72,9 +73,12 @@ function createAssets(root: string) {
       return new Response(request.method === "HEAD" ? null : body, {
         headers: {
           "Content-Type": types[extname(path)] || "application/octet-stream",
+          // Chỉ file trong assets/ có mã băm trong tên; icon, manifest giữ nguyên tên nên phải hỏi lại được
           "Cache-Control": path.endsWith("index.html")
             ? "no-store"
-            : "public, max-age=31536000, immutable",
+            : path.startsWith(join(root, "assets") + "/")
+              ? "public, max-age=31536000, immutable"
+              : "public, max-age=3600",
         },
       });
     },
