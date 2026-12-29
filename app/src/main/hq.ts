@@ -4,6 +4,7 @@ import {
   existsSync,
   readFileSync,
   readdirSync,
+  renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -14,6 +15,7 @@ import {
   type ActionResult,
   type AppState,
   CONFIG_FIELDS,
+  type DiscordLink,
   type DispatcherInfo,
   type EpicDiff,
   type EpicInfo,
@@ -233,6 +235,31 @@ export function writeGroups(groups: Group[]) {
       ];
   const body = clean.map((g) => `${g.name}|${g.projects.join(",")}`);
   writeFileSync(file, [...header, ...body].join("\n") + "\n");
+}
+
+// ---------- discord.conf (planner|id server|id kênh|tên kênh) ----------
+export function readDiscordLinks(): DiscordLink[] {
+  const file = join(hqDir(), "discord.conf");
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"))
+    .map((line) => {
+      const [planner = "", guildId = "", channelId = "", name = ""] = line.split("|").map((v) => v.trim());
+      return { planner, guildId, channelId, name };
+    })
+    .filter((l) => l.planner && /^\d+$/.test(l.guildId) && /^\d+$/.test(l.channelId));
+}
+
+export function writeDiscordLinks(links: DiscordLink[]) {
+  const file = join(hqDir(), "discord.conf");
+  const body = links.map((l) => [l.planner, l.guildId, l.channelId, l.name.replace(/[|\n\r]/g, " ")].join("|"));
+  writeFileSync(
+    `${file}.tmp`,
+    ["# Kênh Discord của từng planner. Mỗi dòng: planner|id server|id kênh|tên kênh. App ghi, sửa ở Cài đặt.", ...body].join("\n") + "\n",
+  );
+  renameSync(`${file}.tmp`, file);
 }
 
 export function appState(): AppState {

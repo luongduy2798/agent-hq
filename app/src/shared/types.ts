@@ -76,6 +76,8 @@ export const CONFIG_FIELDS: readonly {
   options?: Option[];
   /** Shown when the key is missing from config.env (scripts then use their built-in default). */
   unset?: string;
+  /** Có mục riêng trong Cài đặt, không hiện ở bảng config.env. */
+  own?: boolean;
 }[] = [
   { key: "AHQ_URL", label: "Board URL", secret: false },
   { key: "AHQ_TOKEN", label: "Board API token", secret: true },
@@ -146,6 +148,7 @@ export const CONFIG_FIELDS: readonly {
   { key: "ESCALATE_AFTER_MIN", label: "Báo câu hỏi chờ quá (phút)", secret: false },
   { key: "TELEGRAM_BOT_TOKEN", label: "Telegram bot token", secret: true },
   { key: "TELEGRAM_CHAT_ID", label: "Telegram chat id", secret: false },
+  { key: "DISCORD_BOT_TOKEN", label: "Mã bot Discord", secret: true, own: true },
 ] as const;
 export type ConfigKey = string;
 
@@ -170,6 +173,44 @@ export interface AppState {
   projects: Project[];
   groups: Group[];
 }
+
+/** Planner nào ứng với kênh Discord nào (discord.conf: planner|server|kênh|tên kênh). */
+export interface DiscordLink {
+  planner: string;
+  guildId: string;
+  channelId: string;
+  name: string;
+}
+export interface DiscordChannel {
+  id: string;
+  name: string;
+  guildId: string;
+  guild: string;
+  /** Quyền bot còn thiếu ở kênh này. */
+  missing: string[];
+}
+export interface DiscordState {
+  phase: "off" | "paused" | "connecting" | "online" | "error";
+  error?: string;
+  /** Đã nối nhưng lần xử lý tin gần nhất gặp lỗi. */
+  warning?: string;
+  /** Bot chưa được bật quyền đọc nội dung tin hoặc xem thành viên: bật được ngay từ app. */
+  needIntent: boolean;
+  hasToken: boolean;
+  bot?: { id: string; name: string };
+  owner?: string;
+  inviteUrl?: string;
+  guilds: number;
+  channels: DiscordChannel[];
+  links: DiscordLink[];
+  planners: string[];
+}
+export type DiscordAction =
+  | { kind: "token"; token: string }
+  | { kind: "pause"; on: boolean }
+  | { kind: "intents" }
+  | { kind: "retry" }
+  | { kind: "link"; planner: string; channelId: string | null };
 
 export interface ServiceStatus {
   name: string;
@@ -342,6 +383,9 @@ export interface AgentHQApi {
   models(): Promise<MachineModels>;
   epicDiff(project: string, epic: string): Promise<EpicDiff>;
   epicAction(project: string, epic: string, action: EpicAction): Promise<ActionResult>;
+  discord(): Promise<DiscordState>;
+  discordAction(action: DiscordAction): Promise<DiscordState>;
+  onDiscord(handler: (state: DiscordState) => void): () => void;
   boardBounds(bounds: Bounds | null): void;
   boardReload(): void;
   boardOpenExternal(): void;

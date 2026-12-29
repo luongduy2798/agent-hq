@@ -37,6 +37,7 @@ Xong cả epic ──▶ báo bạn ──▶ bạn kiểm tra (tab Epic trong a
 | `/ahq-answer [mã]` | Xử lý câu hỏi của worker: tự trả lời hoặc báo bạn |
 | `/ahq-review [epic]` | Kiểm tra kết quả epic, trả task về sửa, tạo PR vào nhánh chính khi bạn bảo |
 | `/ahq-status` | Xem tình hình, xử lý task lỗi hoặc kẹt |
+| `ahq-discord` | Planner nhận việc, trả lời và báo xong trên kênh Discord của team |
 | `ahq-work` | Quy trình của worker (tự nạp cho mọi worker) |
 | `/ahq-setup [install\|add-project\|check]` | Cài đặt, thêm dự án, kiểm tra lỗi |
 
@@ -87,7 +88,7 @@ App Electron trong [app/](app) gom mọi thứ vào một cửa sổ:
 - **Workers:** lọc theo dự án, log từng task (nhóm theo dự án, kèm model/effort), terminal vào worker đang chạy.
 - **Hệ thống:** một trạng thái tổng (Đang chạy / Đã tạm dừng / Chưa chạy đủ) kèm đúng nút cần bấm (Dừng hoặc Start), lượt dispatcher tới, chi tiết tmux/launchd/board, nút Cài lại.
 - **Board:** thanh trên có đếm ngược tới lượt dispatcher và nút **Chạy dispatcher ngay**: task kéo sang Ready trên web chạy luôn, không phải đợi lượt 2 phút. Dashboard web cũng hiện "Lượt tới" (đưa chuột vào để xem các lượt gần đây), vì dispatcher báo mỗi lượt chạy lên board.
-- **Cài đặt:** sửa `config.env`, `projects.conf` và nhóm dự án (`groups.conf`).
+- **Cài đặt:** sửa `config.env`, `projects.conf`, nhóm dự án (`groups.conf`) và nối Discord.
 
 Đóng cửa sổ thì app vẫn nằm trên thanh menu (chữ **AHQ**, kèm số câu hỏi đang chờ). App báo bằng thông báo macOS khi có task cần trả lời hoặc bị lỗi.
 
@@ -98,6 +99,23 @@ Build và cài:
 cd app && npm install && npm run dist   # tạo release/Agent HQ-<phiên bản>-arm64.dmg
 ```
 Mở file .dmg rồi kéo **Agent HQ** vào Applications. App ký ad-hoc, nên lần mở đầu tiên cần chuột phải rồi chọn **Open** (hoặc vào System Settings → Privacy & Security → Open Anyway). Chạy thử khi đang phát triển: `npm start`.
+
+## Discord (planner nói chuyện với team)
+Mỗi người một bot, mỗi planner một kênh. Người hoặc planner khác tag bot trong kênh thì planner của kênh đó nhận, trả lời trong luồng dưới tin. Tag ở kênh nào thì planner của kênh đó nhận, nên thêm planner chỉ cần thêm kênh, không cần bot mới.
+
+Nối lần đầu (app, tab **Cài đặt**, mục **Discord**):
+1. Trên Discord tạo server và kênh, ví dụ `#twa-red`.
+2. Vào [trang tạo bot](https://discord.com/developers/applications), **New Application**, đặt tên kiểu "Planner + tên bạn". Mục **Bot**, **Reset Token**, copy mã.
+3. Dán mã vào app, bấm **Kết nối**. App báo thiếu quyền đọc tin thì bấm **Bật cho bot** (hoặc tự bật Message Content Intent và Server Members Intent ở mục Bot).
+4. Bấm **Mời bot vào server**. Kênh riêng tư thì thêm bot vào phần Quyền của kênh.
+5. Chọn kênh cho từng planner.
+
+- App giữ kết nối, nên app phải đang mở thì bot mới online. Tắt app thì lần mở sau nhận nốt tin tag bot trong 3 ngày gần nhất.
+- Chỉ tin có tag bot, hoặc bấm Trả lời tin của bot, mới tới planner. Bot thả 👀 là tin đã được chuyển.
+- Đồng nghiệp giao việc thì planner làm luôn. Production, xóa dữ liệu, tiền, đổi cài đặt, trái với điều bạn đã chốt thì planner hỏi bạn trước. Bạn là chủ vì bot do tài khoản của bạn tạo.
+- Hai bot nói qua lại quá 3 lượt mà không có người thì hệ thống dừng và gọi chủ.
+- Việc xong thì hệ thống tự báo vào luồng (`ahq discord follow`), không tốn lượt của planner.
+- Mã bot ở `config.env` (`DISCORD_BOT_TOKEN`), kênh ở `discord.conf`. Lệnh: `ahq discord say | read | who | follow`.
 
 ## Vòng đời task
 ```
@@ -184,13 +202,14 @@ cost_usd là chi phí quy đổi theo giá API do Claude Code báo, dùng để 
 agent-hq/
 ├── bin/ahq                    lệnh quản lý task
 ├── lib/common.sh             hàm dùng chung (board API, dự án, Telegram)
+├── lib/discord.py            tin Discord vào planner, planner trả lời lên kênh
 ├── lib/planner-events.py     báo mọi sự kiện vào khung chat planner, phát hiện đứng việc
-├── skills/                   6 skill (install.sh copy vào ~/.claude/skills)
+├── skills/                   7 skill (install.sh copy vào ~/.claude/skills)
 ├── templates/                quyền planner/worker, mẫu kế hoạch
 ├── plans/<dự án>.md          kế hoạch và quyết định của từng dự án (hoặc nhóm: plans/<nhóm>.md)
 ├── dispatcher.sh  worker-run.sh  planner-loop.sh  start.sh  stop.sh
 ├── install.sh  uninstall.sh  notify.sh
-├── config.env  projects.conf (tạo khi cài)  groups.conf (nhóm dự án, tùy chọn)
+├── config.env  projects.conf (tạo khi cài)  groups.conf (nhóm dự án)  discord.conf (kênh Discord), tùy chọn
 └── logs/  state/  worktrees/ (tạo khi chạy)
 ```
 

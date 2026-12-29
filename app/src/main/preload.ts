@@ -33,6 +33,9 @@ const api: AgentHQApi = {
   epicDiff: (project, epic) => ipcRenderer.invoke("epics:diff", project, epic),
   epicAction: (project, epic, action) =>
     ipcRenderer.invoke("epics:action", project, epic, action),
+  discord: () => ipcRenderer.invoke("discord:state"),
+  discordAction: (action) => ipcRenderer.invoke("discord:action", action),
+  onDiscord: (handler) => listen("discord:state", handler),
   boardBounds: (bounds) => ipcRenderer.send("board:bounds", bounds),
   boardReload: () => ipcRenderer.send("board:reload"),
   boardOpenExternal: () => ipcRenderer.send("board:external"),

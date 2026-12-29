@@ -7,17 +7,20 @@ import {
   type IpcMainInvokeEvent,
   shell,
 } from "electron";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   type Action,
   CONFIG_FIELDS,
+  type DiscordAction,
   type EpicAction,
   type EpicInfo,
   type Group,
   type Project,
+  plannerNames,
 } from "../shared/types";
+import { createDiscord } from "./discord";
 import {
   attachBoard,
   currentSummary,
@@ -31,6 +34,9 @@ import {
 } from "./board";
 import {
   appState,
+  readConfig,
+  readDiscordLinks,
+  readGroups,
   readProjects,
   epicDiff,
   epicPr,
@@ -53,6 +59,7 @@ import {
   tmuxArgs,
   workerLogs,
   writeConfig,
+  writeDiscordLinks,
   writeProjects,
   writeGroups,
 } from "./hq";
@@ -119,6 +126,42 @@ function createWindow() {
   });
 }
 
+// ---------- Discord ----------
+const pauseFile = () => join(hqDir(), "state/discord/paused");
+const discord = createDiscord({
+  token: () => readConfig().DISCORD_BOT_TOKEN ?? "",
+  paused: () => existsSync(pauseFile()),
+  setPaused: (on) => {
+    mkdirSync(join(hqDir(), "state/discord"), { recursive: true });
+    if (on) writeFileSync(pauseFile(), "");
+    else rmSync(pauseFile(), { force: true });
+  },
+  planners: () => plannerNames(readProjects(), readGroups()),
+  links: readDiscordLinks,
+  saveLinks: writeDiscordLinks,
+  ahq: (args) => run("/bin/bash", [join(hqDir(), "bin/ahq"), ...args], { timeout: 180000 }),
+  changed: (state) => win?.webContents.send("discord:state", state),
+  api: process.env.AHQ_DISCORD_API?.replace(/\/v10$/, ""), // Discord giả khi thử, chung biến với lib/discord.py
+});
+
+async function discordAction(action: DiscordAction) {
+  if (action?.kind === "token") {
+    const token = String(action.token ?? "").trim();
+    if (token && !/^[\w-]{20,}\.[\w-]{4,}\.[\w-]{20,}$/.test(token))
+      throw new Error("Đây không phải mã bot. Mã lấy ở mục Bot, nút Reset Token, dạng ba đoạn nối bằng dấu chấm");
+    writeConfig({ DISCORD_BOT_TOKEN: token });
+    // Nối Discord thì app phải mở sẵn từ lúc bật máy, không thì bot offline mà không ai để ý
+    if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!token });
+    if (discord.state().phase === "paused") await discord.pause(false);
+    else await discord.start();
+  } else if (action?.kind === "pause") await discord.pause(action.on === true);
+  else if (action?.kind === "intents") await discord.enableIntents();
+  else if (action?.kind === "retry") await discord.start();
+  else if (action?.kind === "link") discord.link(String(action.planner), action.channelId ? String(action.channelId) : null);
+  else throw new Error("Không rõ thao tác");
+  return discord.state();
+}
+
 /** Only the app's own window may call into the main process. */
 function guard<A extends unknown[], R>(
   handler: (event: IpcMainInvokeEvent, ...args: A) => R,
@@ -171,7 +214,7 @@ function registerIpc() {
       const changes: Record<string, string> = {};
       for (const field of CONFIG_FIELDS) {
         const value = values?.[field.key];
-        if (typeof value !== "string") continue;
+        if (typeof value !== "string" || field.own) continue;
         if (field.secret && value === "•••") continue;
         changes[field.key] = value.trim();
       }
@@ -299,6 +342,8 @@ function registerIpc() {
       throw new Error("Không rõ thao tác");
     }),
   );
+  ipcMain.handle("discord:state", guard(() => discord.state()));
+  ipcMain.handle("discord:action", guard((_e, action: DiscordAction) => discordAction(action)));
   on("board:bounds", setBoardBounds);
   on("board:reload", reloadBoard);
   on("board:external", openBoardExternal);
@@ -348,6 +393,7 @@ app.whenReady().then(() => {
     action: (action) => void trayAction(action),
   });
   refreshSummary = tick;
+  void discord.start();
   void watchEpics();
   setInterval(() => void watchEpics(), 30000);
 });
@@ -356,6 +402,7 @@ app.on("second-instance", () => show());
 app.on("activate", () => show());
 app.on("before-quit", () => {
   quitting = true;
+  void discord.stop();
   killAllTerminals();
 });
 // Agents keep running in tmux; the app stays in the menu bar until Quit.

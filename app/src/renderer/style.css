@@ -465,6 +465,44 @@ table.projects {
   padding: 5px 9px;
 }
 
+.discord h2 {
+  margin: 0;
+}
+.discord .steps {
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+.discord .steps li {
+  margin: 6px 0;
+}
+.discord .steps .inline {
+  margin-top: 6px;
+}
+.discord input[type="password"] {
+  flex: 1 1 280px;
+  max-width: 480px;
+}
+.discord .notice,
+.discord .intent {
+  margin: 10px 0;
+}
+.discord select {
+  min-width: 260px;
+}
+.discord a {
+  color: var(--accent);
+}
+.discord a.button {
+  color: var(--text);
+  text-decoration: none;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 12px;
+}
+.discord a.button:hover {
+  border-color: var(--accent);
+}
+
 /* ---------- Epics ---------- */
 .row.epic {
   flex-direction: column;

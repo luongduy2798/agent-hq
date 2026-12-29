@@ -89,6 +89,11 @@ ahq models [--refresh] [--sync]         JSON model trên máy: danh sách Codex 
                                        Task chọn model codex/<slug> thì worker Codex chạy model đó
 ahq dispatch                            Chạy dispatcher ngay (giao task Ready/Resume, không chờ lượt 2 phút)
 ahq notify "tin nhắn"                   Gửi Telegram cho người dùng
+ahq discord say "tin" [--reply ID] [--to TÊN]
+                                       (planner) Nhắn lên kênh Discord của planner; --reply: trả lời trong luồng của tin đó
+ahq discord read ID | who              (planner) Đọc đủ tin và luồng | người và bot trong server
+ahq discord follow ID --project P --epic E | --task T-n
+                                       (planner) Việc xong thì hệ thống tự báo vào luồng của tin đó
 ahq open                                In địa chỉ web của board
 
 Dự án hiện tại = biến AHQ_PROJECT, hoặc dự án duy nhất trong projects.conf.
@@ -1312,6 +1317,15 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
 
   notify)
     tell_user "$*" && echo "Đã gửi." || { echo "Chưa gửi được (chưa cài Telegram?): nhắn trong khung chat." >&2; exit 1; } ;;
+
+  discord) # planner nói chuyện trên Discord (lib/discord.py). _event, _sync: app Agent HQ gọi khi có tin tag bot
+    [ "$AHQ_ACTOR" != worker ] && [ -z "$AHQ_TASK_ID" ] || die "Worker không lên Discord: cần hỏi thì dùng ahq ask, planner sẽ lo."
+    [ -n "$AHQ_DRY_RUN" ] && { echo "DRY discord $*"; exit 0; }
+    me="$AHQ_GROUP"; [ -z "$me" ] && [ -n "$AHQ_PROJECT" ] && me=$(planner_of "$AHQ_PROJECT")
+    planner_env
+    printf '%s\n%s\n%s\n' "$DISCORD_BOT_TOKEN" "$AHQ_TOKEN" "$TELEGRAM_BOT_TOKEN" \
+      | jq -Rsc 'split("\n") | {token: .[0], board_token: .[1], secrets: .[0:3]}' \
+      | python3 -B "$HQ/lib/discord.py" ${me:+--planner "$me"} "$@" ;;
 
   open)
     echo "${AHQ_URL:-chưa đặt AHQ_URL}" ;;

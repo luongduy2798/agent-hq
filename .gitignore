@@ -5,3 +5,4 @@ worktrees/
 state/
 groups.conf
 .claude/settings.local.json
+discord.conf

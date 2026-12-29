@@ -7,7 +7,7 @@
   "main": "dist/main.cjs",
   "scripts": {
     "postinstall": "electron-builder install-app-deps",
-    "build:main": "esbuild src/main/main.ts src/main/preload.ts src/main/board-preload.ts --bundle --platform=node --target=node22 --format=cjs --outdir=dist --out-extension:.js=.cjs --external:electron --external:node-pty",
+    "build:main": "esbuild src/main/main.ts src/main/preload.ts src/main/board-preload.ts --bundle --platform=node --target=node22 --format=cjs --outdir=dist --out-extension:.js=.cjs --external:electron --external:node-pty --external:zlib-sync --external:bufferutil --external:utf-8-validate",
     "build:renderer": "vite build",
     "build": "npm run build:main && npm run build:renderer",
     "start": "npm run build && electron .",
@@ -44,6 +44,7 @@
   "dependencies": {
     "@fontsource/ibm-plex-sans": "^5.3.0",
     "@fontsource/jetbrains-mono": "^5.3.0",
+    "discord.js": "^14.29.0",
     "node-pty": "^1.1.0"
   },
   "devDependencies": {

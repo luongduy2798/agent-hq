@@ -38,6 +38,7 @@ import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/500.css";
 import "./style.css";
 import logo from "./logo-mark.svg";
+import { DiscordPanel } from "./discord";
 
 declare global {
   interface Window {
@@ -1952,7 +1953,7 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
             <h2>config.env</h2>
             {!state.configExists && <p className="muted">Chưa có config.env; lưu sẽ tạo từ config.example.env.</p>}
             <div className="form">
-              {CONFIG_FIELDS.map((field) => {
+              {CONFIG_FIELDS.filter((field) => !field.own).map((field) => {
                 // Model: lấy theo máy (tên model thật). Codex bật bằng công tắc WORKER_PROVIDER, không chọn ở đây.
                 const f =
                   field.key === "DEFAULT_MODEL" || field.key === "PLANNER_MODEL"
@@ -1998,6 +1999,8 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
               Lưu cấu hình
             </button>
           </section>
+
+          <DiscordPanel api={api} />
 
           <section className="panel">
             <h2>Dự án (projects.conf)</h2>

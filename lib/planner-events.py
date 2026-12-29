@@ -8,6 +8,7 @@ planner không tự quyết được. Không dùng model AI, không phụ thuộ
   planner-events.py add-quiet ...     như trên, tin chỉ để biết (notify -q).
   planner-events.py sync              (dispatcher, mỗi lượt; token board ở stdin) đọc thay đổi trên board, tìm chỗ
                                       đứng việc, rồi gõ các tin đang chờ vào ô nhập của planner thành một tin nhắn.
+  planner-events.py flush             chỉ gõ các tin đang chờ, không đọc board (tin Discord cần tới ngay).
 
 Tin nằm ở state/tell/<planner>/, mỗi tin một file, gửi được mới xóa. Dòng đầu "+": planner phải xử lý
 (kẹt, lỗi, câu hỏi, POC xong), gửi ngay; "-": mọi thứ đang chạy êm (task chạy, xong, tạo PR, đã merge, người dùng sửa
@@ -498,7 +499,7 @@ def deliver(planner, lines):
     return True
 
 
-def flush(st, now=None):
+def flush(st, now=None, alert=True):
     now = now or time.time()
     late = st.setdefault("late", {})
     for planner in sorted(os.listdir(TELL)) if os.path.isdir(TELL) else []:
@@ -524,7 +525,7 @@ def flush(st, now=None):
             current = read_input(planner)
         if current != "":
             oldest = min(os.path.getmtime(p) for p, t in items if t.startswith("+"))
-            if now - oldest >= UNDELIVERED and now - late.get(planner, 0) >= UNDELIVERED_AGAIN:
+            if alert and now - oldest >= UNDELIVERED and now - late.get(planner, 0) >= UNDELIVERED_AGAIN:
                 late[planner] = now
                 why = ("ô nhập đang có chữ gõ dở" if current else "cửa sổ chưa mở hoặc đang đứng ở một hộp thoại")
                 log("planner-%s không nhận được tin đã %s: %s" % (planner, ago(now - oldest), why))
@@ -543,12 +544,14 @@ def main():
     pmap = planner_map()
     if sys.argv[1:2] in (["add"], ["add-quiet"]) and len(sys.argv) == 4:
         return add_for(sys.argv[2], sys.argv[3], pmap, sys.argv[1] == "add")
-    if sys.argv[1:] != ["sync"]:
+    if sys.argv[1:] not in (["sync"], ["flush"]):
         sys.exit(__doc__)
+    only_flush = sys.argv[1] == "flush"
     os.makedirs(TELL, exist_ok=True)
     lock = open(os.path.join(TELL, ".lock"), "w")
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # flush phải chờ: lượt khác đang gửi có thể đã đọc hàng tin trước khi tin mới được xếp vào
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if only_flush else fcntl.LOCK_NB))
     except OSError:
         return   # lượt khác đang gửi
     path = os.path.join(TELL, ".seen.json")
@@ -557,11 +560,12 @@ def main():
             st = json.load(f)
     except (OSError, ValueError):
         st = {}
-    try:
-        watch(collect(board(sys.stdin.readline().strip()), st, pmap), st, pmap)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
-        log("planner-events: không đọc được board: %s" % flat(e, 200))
-    flush(st)
+    if not only_flush:
+        try:
+            watch(collect(board(sys.stdin.readline().strip()), st, pmap), st, pmap)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+            log("planner-events: không đọc được board: %s" % flat(e, 200))
+    flush(st, alert=not only_flush)   # planner không nhận được tin thì chỉ lượt sync báo người dùng
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(st, f)
     os.replace(path + ".tmp", path)
