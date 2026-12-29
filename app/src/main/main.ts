@@ -10,17 +10,23 @@ import {
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   type Action,
+  type BoardChoice,
   CONFIG_FIELDS,
   type DiscordAction,
   type EpicAction,
   type EpicInfo,
   type Group,
   type Project,
+  type ToolStatus,
   plannerNames,
 } from "../shared/types";
 import { createDiscord } from "./discord";
+import { isCheckout, updateEngine } from "./engine";
+import { checkConnection, installLocalBoard, localBoardEnv, parseConnection, refreshLocalBoard, testConnection } from "./local-board";
+import { createUpdater } from "./update";
 import {
   attachBoard,
   currentSummary,
@@ -47,14 +53,16 @@ import {
   planFile,
   dispatcherInfo,
   epicWorktree,
+  engineDir,
   hqDir,
   listEpics,
   machineModels,
-  isHq,
+  markSetupDone,
+  nodeProgram,
+  repoInfo,
   readLog,
   run,
   runAction,
-  setHqDir,
   systemStatus,
   tmuxArgs,
   workerLogs,
@@ -92,7 +100,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 560,
     title: "Agent HQ",
-    titleBarStyle: "hiddenInset",
+    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : { autoHideMenuBar: true }),
     backgroundColor: "#111316",
     show: false,
     webPreferences: {
@@ -162,6 +170,60 @@ async function discordAction(action: DiscordAction) {
   return discord.state();
 }
 
+// ---------- Cài lần đầu, board, cập nhật ----------
+const updater = createUpdater(app.getVersion(), join(app.getPath("temp"), "agent-hq-update.log"), (state) =>
+  win?.webContents.send("update:state", state),
+);
+const boardDeps = () => ({
+  hq: hqDir(),
+  engine: engineDir(),
+  exe: nodeProgram(),
+  run: (file: string, args: string[]) => run(file, args, { timeout: 60000 }),
+});
+
+async function toolStatus(): Promise<ToolStatus[]> {
+  const result = await run("/bin/bash", [join(hqDir(), "lib/tools.sh"), "check"], { timeout: 60000 });
+  return result.output
+    .split("\n")
+    .map((line) => line.split("|"))
+    .filter((parts) => parts.length >= 3 && /^[\w-]+$/.test(parts[0]))
+    .map(([name, ok, ...detail]) => ({ name, ok: ok === "1", detail: detail.join("|") }));
+}
+
+async function chooseBoard(choice: BoardChoice) {
+  let target: { url: string; token: string };
+  if (choice?.kind === "local") target = await installLocalBoard(boardDeps());
+  else {
+    target =
+      choice?.kind === "manual"
+        ? checkConnection(String(choice.url ?? ""), String(choice.token ?? ""))
+        : parseConnection(String((choice as { code?: string })?.code ?? ""));
+    await testConnection(target);
+    // Đổi sang board trên server: tắt board trên máy, dữ liệu của nó vẫn giữ ở state/board
+    if (localBoardEnv(hqDir())) await run("/bin/bash", [join(hqDir(), "lib/board-local.sh"), "remove"], { timeout: 30000 });
+  }
+  writeConfig({ AHQ_URL: target.url, AHQ_TOKEN: target.token });
+  if (readProjects().length) await run("/bin/bash", [join(hqDir(), "bin/ahq"), "sync-projects"], { timeout: 30000 });
+  reloadBoard();
+  refreshSummary?.();
+  return appState();
+}
+
+/** Mở app: bung bản mới của phần chạy (nếu app quản lý thư mục đó), rồi làm mới skill, tác vụ nền và board trên máy. */
+async function refreshEngine(changed: boolean) {
+  if (changed && existsSync(join(hqDir(), "config.env")))
+    await run("/bin/bash", [join(hqDir(), "setup.sh"), "refresh"], { timeout: 60000 });
+  if (appState().board !== "local" || !existsSync(engineDir())) return;
+  await refreshLocalBoard(boardDeps(), (from, to) => {
+    const db = new DatabaseSync(from);
+    try {
+      db.exec(`VACUUM INTO '${to.replaceAll("'", "''")}'`);
+    } finally {
+      db.close();
+    }
+  });
+}
+
 /** Only the app's own window may call into the main process. */
 function guard<A extends unknown[], R>(
   handler: (event: IpcMainInvokeEvent, ...args: A) => R,
@@ -191,23 +253,12 @@ async function trayAction(action: Action) {
 
 function registerIpc() {
   ipcMain.handle("state:get", guard(() => appState()));
-  ipcMain.handle(
-    "state:chooseHq",
-    guard(async () => {
-      const result = await dialog.showOpenDialog(win!, {
-        title: "Chọn thư mục agent-hq",
-        defaultPath: hqDir(),
-        properties: ["openDirectory"],
-      });
-      const dir = result.filePaths[0];
-      if (!result.canceled && dir) {
-        if (!isHq(dir))
-          throw new Error(`${dir} không phải thư mục agent-hq (thiếu bin/ahq)`);
-        setHqDir(dir);
-      }
-      return appState();
-    }),
-  );
+  ipcMain.handle("setup:finish", guard(() => (markSetupDone(), appState())));
+  ipcMain.handle("setup:tools", guard(() => toolStatus()));
+  ipcMain.handle("setup:board", guard((_e, choice: BoardChoice) => chooseBoard(choice)));
+  ipcMain.handle("projects:info", guard((_e, path: string) => repoInfo(String(path))));
+  ipcMain.handle("update:state", guard(() => updater.state()));
+  ipcMain.handle("update:install", guard(() => (updater.install(), updater.state())));
   ipcMain.handle(
     "config:save",
     guard((_e, values: Record<string, string>) => {
@@ -338,7 +389,10 @@ function registerIpc() {
         const error = await shell.openPath(dir);
         return { code: error ? 1 : 0, output: error || dir };
       }
-      if (action === "terminal") return run("open", ["-a", "Terminal", dir]);
+      if (action === "terminal")
+        return process.platform === "darwin"
+          ? run("open", ["-a", "Terminal", dir])
+          : run("/bin/sh", ["-c", 'cd "$1" && (setsid x-terminal-emulator >/dev/null 2>&1 &)', "sh", dir]);
       throw new Error("Không rõ thao tác");
     }),
   );
@@ -385,6 +439,13 @@ async function watchEpics() {
 
 app.whenReady().then(() => {
   app.setName("Agent HQ");
+  let engineChanged = false;
+  try {
+    // Bản chạy thử từ mã nguồn (npm start) dùng thẳng thư mục clone, không bung
+    engineChanged = !isCheckout(hqDir()) && updateEngine(engineDir(), hqDir());
+  } catch (error) {
+    dialog.showErrorBox("Agent HQ", `Không ghi được phần chạy vào ${hqDir()}: ${(error as Error).message}`);
+  }
   registerIpc();
   createWindow();
   const tick = startPoller({
@@ -393,6 +454,8 @@ app.whenReady().then(() => {
     action: (action) => void trayAction(action),
   });
   refreshSummary = tick;
+  void refreshEngine(engineChanged).then(refreshSummary, () => {});
+  if (app.isPackaged) updater.start();
   void discord.start();
   void watchEpics();
   setInterval(() => void watchEpics(), 30000);

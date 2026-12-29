@@ -1,0 +1,77 @@
+name: Phát hành
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, args: "--mac zip dmg --arm64" }
+          - { runner: macos-15-intel, args: "--mac zip dmg --x64" }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm ci
+        working-directory: board
+      - run: npm ci
+        working-directory: app
+      - name: Kiểm tra
+        run: npm run typecheck && npm test
+        working-directory: board
+      - run: npm run typecheck
+        working-directory: app
+      - run: npm run package -- ${{ matrix.args }} --publish never
+        working-directory: app
+      - name: Gói board cho server
+        if: matrix.runner == 'macos-15'
+        run: |
+          version="$(node -p "require('./app/package.json').version")"
+          cp board/scripts/setup.mjs app/engine/board/setup.mjs
+          # COPYFILE_DISABLE: tar trên macOS không kèm file ._ của hệ điều hành
+          COPYFILE_DISABLE=1 tar -czf "app/release/agent-hq-board-$version.tar.gz" -C app/engine/board .
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-${{ matrix.runner }}
+          path: |
+            app/release/agent-hq-*.zip
+            app/release/agent-hq-*.dmg
+            app/release/agent-hq-board-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v6
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Tag phải khớp phiên bản app
+        run: test "$GITHUB_REF_NAME" = "v$(jq -r .version app/package.json)"
+      - name: Thêm lệnh cài và mã SHA-256
+        run: |
+          cp scripts/install.sh scripts/install-board.sh assets/
+          cd assets
+          sha256sum * > ../checksums.txt
+          mv ../checksums.txt .
+          cat checksums.txt
+      - name: Tạo bản phát hành
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" assets/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" assets/* --title "$GITHUB_REF_NAME" --generate-notes --latest
+          fi

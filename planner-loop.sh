@@ -55,7 +55,7 @@ else
 fi
 SIDF="$HQ/state/planner-$NAME.sid"
 
-# Quyền của planner lấy từ template mỗi lần mở, để luật mới có hiệu lực mà không cần chạy lại install.sh. Mỗi planner một
+# Quyền của planner lấy từ template mỗi lần mở, để luật mới có hiệu lực mà không cần chạy lại setup.sh. Mỗi planner một
 # file. Thư mục cần đọc ghi vào permissions.additionalDirectories thay cho --add-dir: --add-dir làm Claude Code hỏi tin
 # tưởng thư mục mỗi lần mở, planner tự mở lại (sau khi tmux mất) thì đứng ở hộp thoại đó, Remote Control không bật.
 SETF="$HQ/state/planner-settings-$NAME.json"
@@ -125,7 +125,7 @@ while true; do
   if [ -s "$SIDF" ]; then
     SESSION="--resume $(cat "$SIDF")"
   else
-    NEW=$(uuidgen | tr 'A-Z' 'a-z'); echo "$NEW" > "$SIDF"
+    NEW=$(new_uuid); echo "$NEW" > "$SIDF"
     SESSION="--session-id $NEW"
   fi
   START=$(date +%s)

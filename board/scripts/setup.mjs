@@ -51,6 +51,19 @@ async function askHidden(prompt) {
   });
 }
 
+let origin = process.env.APP_ORIGIN || "";
+if (!origin && stdin.isTTY) {
+  const reader = createInterface({ input: stdin, output: stdout });
+  origin = (
+    await reader.question(
+      "Board address, e.g. https://board.example.com (Enter: http://127.0.0.1:8790): ",
+    )
+  ).trim();
+  reader.close();
+}
+origin ||= "http://127.0.0.1:8790";
+if (!/^https?:\/\/[^\s/]+$/.test(origin))
+  throw Error("Address must look like https://board.example.com");
 const password = await askHidden("Choose admin password (hidden): ");
 if (password.length < 8 || password.length > 500)
   throw Error("Password must be 8–500 characters.");
@@ -68,7 +81,7 @@ const encoded = (value) =>
     .replaceAll("=", "");
 const vars =
   [
-    `APP_ORIGIN=${process.env.APP_ORIGIN || "http://127.0.0.1:8790"}`,
+    `APP_ORIGIN=${origin}`,
     `ADMIN_PASSWORD_HASH=hmac1:${encoded(salt)}:${encoded(hash)}`,
     `SESSION_SECRET=${randomBytes(32).toString("base64")}`,
     `API_TOKEN=${encoded(randomBytes(32))}`,

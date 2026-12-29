@@ -6,6 +6,8 @@ import {
   exec,
 } from "./types";
 import {
+  appLogin,
+  appLoginCode,
   bearerMatches,
   csrfCheck,
   jsonBody,
@@ -61,6 +63,18 @@ async function route(
     env.database.raw.prepare("SELECT 1").get();
     return json({ ok: true });
   }
+  const appLink = path.match(/^\/app-login\/([\w-]{43})$/);
+  if (appLink && env.APP_LOGIN === "1" && method === "GET") {
+    const result = await appLogin(env, appLink[1]);
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: "/",
+        "Set-Cookie": sessionCookie(result.token, env),
+        "Cache-Control": "no-store",
+      },
+    });
+  }
   if (!path.startsWith("/api/")) return env.assets.fetch(request);
   if (!env.SESSION_SECRET || !env.ADMIN_PASSWORD_HASH || !env.API_TOKEN)
     throw new AppError("server_not_configured", 503);
@@ -71,6 +85,12 @@ async function route(
     if (!bearerMatches(request, env))
       throw new AppError("unauthenticated", 401);
     actor = agentActor(request);
+    if (
+      path === "/api/app-login" &&
+      method === "POST" &&
+      env.APP_LOGIN === "1"
+    )
+      return json({ path: `/app-login/${appLoginCode()}` });
   } else {
     if (mutation) originCheck(request, env);
     if (path === "/api/login" && method === "POST") {

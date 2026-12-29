@@ -8,7 +8,7 @@ HQ="$(cd "$(dirname "$0")/.." && pwd)"
 source "$HQ/lib/common.sh"
 NAME="$1"; TM="${2:-tmux}"
 case "$NAME" in planner|workers) ;; *) echo "Dùng: tmux-server.sh planner|workers" >&2; exit 1 ;; esac
-SOCK="ahq-$NAME"
+SOCK=$(tmux_sock "$NAME")
 # Server khác đang giữ socket này (vd tạo trước khi có tác vụ launchd): để nguyên, thử lại sau
 if "$TM" -L "$SOCK" list-sessions >/dev/null 2>&1; then
   echo "[$(date '+%F %T')] socket $SOCK đang có server khác, thử lại sau 60 giây"; sleep 60; exit 1

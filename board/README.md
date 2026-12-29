@@ -1,66 +1,45 @@
 # agent-hq-board
 
-Bảng task cho [agent-hq](../agent-hq), thay cho Notion. Đây là một Node service duy nhất, gồm:
+Bảng task cho [agent-hq](../README.md). Đây là một Node service duy nhất, gồm:
 
 - **REST API** cho `ahq`, dispatcher và worker (xác thực bằng Bearer token).
 - **Web kanban**: xem, tạo, sửa, kéo thả task, trả lời câu hỏi của worker. Dùng được trên điện thoại.
 
 Dữ liệu lưu trong SQLite (`node:sqlite`). Production chạy bằng Docker Compose. Môi trường phát triển chạy bằng Node 24.16 trở lên.
 
-## Ubuntu / Docker
-
-`https://ahq.chillix.me` dùng Cloudflare DNS ở chế độ **DNS only**. Router chuyển TCP 80/443 tới Nginx Proxy Manager (NPM). NPM kết thúc TLS và chuyển HTTP tới `agent-hq-board:8790` qua Docker network `chillix-proxy`. Cổng 8790 chỉ dùng bên trong Docker. Các bước Docker build dùng DNS của Ubuntu qua `build.network: host`.
-
-### Cài mới
-
-Trên Ubuntu cần có Docker Engine, Compose v2, Git, Make, và NPM đã tham gia network `chillix-proxy`. Sau khi clone repo, chạy trong thư mục dự án:
+## Trên server, không cần clone repo
 
 ```sh
-docker network inspect chillix-proxy --format '{{.Name}}'
-make setup
-docker inspect --format '{{(index .NetworkSettings.Networks "chillix-proxy").IPAddress}}' nginx-proxy-manager
+curl -fsSL https://github.com/luongduy2798/agent-hq/releases/latest/download/install-board.sh | sh
 ```
 
-`make setup` hỏi mật khẩu admin, rồi tạo `.env` với quyền `0600`, gồm:
+Cần Docker và một tên miền đã trỏ về server. Lệnh hỏi tên miền, mật khẩu, tự cài HTTPS (hoặc bỏ qua nếu đã có Nginx) và in **mã kết nối** để dán vào app. Chạy lại lệnh để cập nhật. Mọi thứ nằm ở `~/agent-hq-board-server`.
 
-- `APP_ORIGIN=https://ahq.chillix.me`
-- hash mật khẩu
-- `SESSION_SECRET`
-- `API_TOKEN`
+## Trên server, từ mã nguồn
 
-Nếu `.env` đã có thì lệnh giữ nguyên file. Tiếp theo:
-
-- Điền IP container NPM vừa in ra vào `TRUSTED_PROXY_IP`. NPM phải ghi đè `X-Real-IP` bằng `$remote_addr`. App chỉ tin header này khi IP socket khớp IP của NPM, và dùng nó để giới hạn số lần đăng nhập.
+Cần Docker Engine, Compose v2, Git, Make. Trong thư mục `board/`:
 
 ```sh
-docker compose config --quiet
+make setup     # hỏi địa chỉ board và mật khẩu admin, tạo .env (quyền 0600)
 make up
-docker exec nginx-proxy-manager curl -fsS http://agent-hq-board:8790/healthz
 ```
 
-Lệnh cuối phải trả về `{"ok":true}`. Sau đó:
+Nếu `.env` đã có thì lệnh giữ nguyên file. Board nghe cổng 8790 trong Docker, HTTPS do proxy của bạn lo. Nối board vào mạng của proxy bằng file `compose.override.yaml` (chỉ nằm trên server, không đưa lên git), ví dụ mạng tên `my-proxy`:
 
-1. Trong NPM, thêm **Proxy Host** cho `ahq.chillix.me`: scheme `http`, hostname `agent-hq-board`, port `8790`.
-2. Trên Cloudflare DNS, tạo CNAME `ahq` trỏ tới `ssh.chillix.me`, **DNS only**, TTL Auto.
-3. Trong NPM, cấp chứng chỉ Let's Encrypt cho `ahq.chillix.me`, rồi bật **Force SSL**.
-
-Kiểm tra từ ngoài mạng nhà:
-
-```sh
-dig +short ahq.chillix.me CNAME
-curl -4fsS https://ahq.chillix.me/healthz
+```yaml
+services:
+  agent-hq-board:
+    networks: [default, my-proxy]
+networks:
+  my-proxy:
+    external: true
 ```
+
+Proxy trỏ tới `http://agent-hq-board:8790` và phải ghi đè header `X-Real-IP` bằng địa chỉ người dùng. Điền tên container của proxy vào `TRUSTED_PROXY_HOST` (hoặc IP vào `TRUSTED_PROXY_IP`) trong `.env`: board chỉ tin header đó khi nó đến từ proxy, và dùng nó để giới hạn số lần đăng nhập sai.
 
 ### Nối agent-hq vào board
 
-Trên máy chạy agent-hq, điền vào `~/agent-hq/config.env`:
-
-```sh
-AHQ_URL="https://ahq.chillix.me"
-AHQ_TOKEN="<giá trị API_TOKEN trong .env của board>"
-```
-
-Rồi chạy `./install.sh` trong agent-hq. Lệnh này kiểm tra kết nối và đồng bộ danh sách dự án lên board.
+Trong app: Cài đặt, mục Board, **Trên server**, rồi nhập địa chỉ và `API_TOKEN` trong `.env`. Không dùng app thì điền `AHQ_URL`, `AHQ_TOKEN` vào `config.env` của agent-hq rồi chạy `./setup.sh`.
 
 ### Cập nhật và vận hành
 

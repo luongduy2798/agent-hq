@@ -7,7 +7,7 @@ setup:
 	@if [ -e .env ] || [ -L .env ]; then printf '%s\n' '.env already exists.'; else \
 		docker run --rm -it --user "$$(id -u):$$(id -g)" \
 			--mount "type=bind,source=$(CURDIR),target=/app" --workdir /app \
-			-e APP_ORIGIN=https://ahq.chillix.me \
+			-e APP_ORIGIN \
 			node:24.16-bookworm-slim node scripts/setup.mjs; \
 	fi
 

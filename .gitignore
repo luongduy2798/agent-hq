@@ -6,3 +6,7 @@ state/
 groups.conf
 .claude/settings.local.json
 discord.conf
+# Kế hoạch của từng người, không đưa lên git
+plans/*
+!plans/.keep
+app/engine/

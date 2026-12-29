@@ -5,6 +5,7 @@ import {
 } from "node:http";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
+import { lookup } from "node:dns/promises";
 import { dirname, extname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { handleRequest } from "./index";
@@ -108,6 +109,12 @@ async function handle(
     body,
     ...(body ? { duplex: "half" } : {}),
   } as RequestInit);
+  // Proxy chạy trong container (Caddy) có thể đổi IP: hỏi lại lúc đăng nhập, nơi duy nhất cần IP thật của người dùng
+  if (env.TRUSTED_PROXY_HOST && request.url === "/api/login")
+    env.TRUSTED_PROXY_IP = await lookup(env.TRUSTED_PROXY_HOST, 4).then(
+      (found) => found.address,
+      () => env.TRUSTED_PROXY_IP,
+    );
   const webResponse = await handleRequest(webRequest, env, {
     remoteAddress: request.socket.remoteAddress,
   });
@@ -124,7 +131,7 @@ async function handle(
 
 async function main() {
   const values = {
-    ...loadFileEnv(".env"),
+    ...loadFileEnv(process.env.ENV_FILE || ".env"),
     ...process.env,
   } as Record<string, string | undefined>;
   const port = Number(values.PORT || 8790);

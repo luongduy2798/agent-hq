@@ -115,7 +115,7 @@ export function attachBoard(win: BrowserWindow, hooks: BoardHooks) {
     if (fromBoard(event)) hooks.embedded(true);
   });
   ipcMain.on("boardview:external", (event) => {
-    if (fromBoard(event)) openBoardExternal();
+    if (fromBoard(event)) void openBoardExternal();
   });
   ipcMain.on("boardview:password", (event, on) => {
     if (view && event.sender === view.webContents) passwordChanged(on === true);
@@ -147,6 +147,34 @@ export function attachBoard(win: BrowserWindow, hooks: BoardHooks) {
   });
 }
 
+/** Board chạy trên máy: không ai biết mật khẩu, app lấy link vào một lần. Board trên server không mở đường này (404)
+ *  thì trả địa chỉ thường, người dùng tự đăng nhập. */
+async function entryUrl() {
+  const url = boardUrl();
+  const { AHQ_TOKEN } = readConfig();
+  if (!url || !AHQ_TOKEN || new URL(url).hostname !== "127.0.0.1") return url;
+  try {
+    const response = await fetch(`${url}/api/app-login`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${AHQ_TOKEN}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    const path = response.ok ? ((await response.json()) as { path?: string }).path : "";
+    return path?.startsWith("/app-login/") ? url + path : url;
+  } catch {
+    return url;
+  }
+}
+async function load() {
+  const url = boardUrl();
+  loadedUrl = url;
+  const entry = await entryUrl();
+  if (loadedUrl === url)
+    view?.webContents.loadURL(entry).catch(() => {
+      /* shown as the board's own error page */
+    });
+}
+
 export function setBoardBounds(bounds: Bounds | null) {
   if (!view) return;
   if (!bounds || bounds.width < 10 || bounds.height < 10) {
@@ -154,12 +182,7 @@ export function setBoardBounds(bounds: Bounds | null) {
     return;
   }
   const url = boardUrl();
-  if (url && url !== loadedUrl) {
-    loadedUrl = url;
-    view.webContents.loadURL(url).catch(() => {
-      /* shown as the board's own error page */
-    });
-  }
+  if (url && url !== loadedUrl) void load();
   view.setBounds({
     x: Math.round(bounds.x),
     y: Math.round(bounds.y),
@@ -172,14 +195,13 @@ export function setBoardBounds(bounds: Bounds | null) {
 export function reloadBoard() {
   if (!view) return;
   const url = boardUrl();
-  if (url && url !== loadedUrl) {
-    loadedUrl = url;
-    view.webContents.loadURL(url).catch(() => {});
-  } else view.webContents.reload();
+  // Board trên máy: luôn vào lại bằng link mới, phiên cũ có thể đã hết hạn
+  if (url && (url !== loadedUrl || url.startsWith("http://127.0.0.1:"))) void load();
+  else view.webContents.reload();
 }
 
-export function openBoardExternal() {
-  const url = boardUrl();
+export async function openBoardExternal() {
+  const url = await entryUrl();
   if (url) shell.openExternal(url);
 }
 

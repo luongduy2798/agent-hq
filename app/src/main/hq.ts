@@ -22,27 +22,35 @@ import {
   type Group,
   groupErrors,
   type Project,
+  type RepoInfo,
   type SystemStatus,
   type WorkerLog,
 } from "../shared/types";
 import { type MachineModels, NO_MODELS } from "../shared/models";
+import { findHq, isHq } from "./engine";
+import { localBoardEnv } from "./local-board";
 
-// ---------- App settings (where agent-hq lives) ----------
+// ---------- App settings ----------
 const settingsFile = () => join(app.getPath("userData"), "settings.json");
-export function hqDir(): string {
+function readSettings(): { hqDir?: string; setupDone?: boolean } {
   try {
-    const saved = JSON.parse(readFileSync(settingsFile(), "utf8"));
-    if (typeof saved.hqDir === "string" && saved.hqDir) return saved.hqDir;
+    return JSON.parse(readFileSync(settingsFile(), "utf8"));
   } catch {
-    /* first run */
+    return {}; // lần đầu mở
   }
-  return join(homedir(), "agent-hq");
 }
-export function setHqDir(dir: string) {
-  writeFileSync(settingsFile(), JSON.stringify({ hqDir: dir }, null, 2));
+export function markSetupDone() {
+  writeFileSync(settingsFile(), JSON.stringify({ ...readSettings(), setupDone: true }, null, 2));
 }
-export const isHq = (dir: string) =>
-  existsSync(join(dir, "bin/ahq")) && existsSync(join(dir, "dispatcher.sh"));
+let dirCache = "";
+/** Thư mục agent-hq: người dùng không phải chọn, xem findHq. */
+export function hqDir(): string {
+  return (dirCache ||= findHq(readSettings().hqDir));
+}
+/** Phần chạy kèm trong app (chỉ có ở bản đóng gói, hoặc sau npm run engine). */
+export const engineDir = () => (app.isPackaged ? join(process.resourcesPath, "engine") : join(app.getAppPath(), "engine"));
+/** Chạy app như Node cho board trên máy. AppImage: file thật, không phải bản gắn tạm lúc app mở. */
+export const nodeProgram = () => process.env.APPIMAGE || process.execPath;
 
 // ---------- Environment for child processes ----------
 /** Apps opened from Finder get a bare PATH; add Homebrew, ~/.local/bin and agent-hq/bin. */
@@ -55,13 +63,14 @@ export function childEnv(): NodeJS.ProcessEnv {
         /PATH="([^"$]+)"/,
       )?.[1] ?? "";
   } catch {
-    /* install.sh not run yet */
+    /* setup.sh chưa chạy lần nào */
   }
   const parts = [
     join(hq, "bin"),
     ...installPath.split(":"),
     "/opt/homebrew/bin",
     "/usr/local/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
     join(homedir(), ".local/bin"),
     "/usr/bin",
     "/bin",
@@ -206,6 +215,21 @@ export async function writeProjects(projects: Project[]) {
   writeFileSync(file, [...header, ...body].join("\n") + "\n");
 }
 
+/** Đọc sẵn tên, nhánh chính của repo người dùng vừa chọn, và báo ngay nếu chưa dùng được. */
+export async function repoInfo(path: string): Promise<RepoInfo> {
+  const repo = path.replace(/^~(?=\/|$)/, homedir());
+  const git = (...args: string[]) => run("git", ["-C", repo, ...args]);
+  const name = (path.split("/").filter(Boolean).pop() ?? "").replace(/[^\w.-]+/g, "-").slice(0, 40);
+  const info: RepoInfo = { path, name, branch: "main" };
+  if ((await git("rev-parse", "--git-dir")).code !== 0) return { ...info, problem: "Thư mục này không phải repo git" };
+  const origin = await git("remote", "get-url", "origin");
+  if (origin.code !== 0) return { ...info, problem: "Repo chưa có trên GitHub (chưa có remote origin)" };
+  const head = await git("symbolic-ref", "--short", "refs/remotes/origin/HEAD");
+  const current = await git("branch", "--show-current");
+  info.branch = (head.code === 0 ? head.output.replace(/^origin\//, "") : current.output).trim() || "main";
+  return info;
+}
+
 // ---------- groups.conf (nhóm dự án: tên|dự án,dự án) ----------
 export function readGroups(): Group[] {
   const file = join(hqDir(), "groups.conf");
@@ -273,12 +297,18 @@ export function appState(): AppState {
         ? "•••"
         : ""
       : (raw[field.key] ?? "");
+  const local = localBoardEnv(dir)?.APP_ORIGIN;
+  const projects = valid ? readProjects() : [];
   return {
     hqDir: dir,
     hqValid: valid,
+    // setup.sh tạo state/env.sh: chưa có thì tác vụ nền chưa được cài, vẫn phải bấm Bật
+    setupDone: readSettings().setupDone === true || !!(raw.AHQ_URL && raw.AHQ_TOKEN && projects.length && existsSync(join(dir, "state/env.sh"))),
+    board: !raw.AHQ_URL || !raw.AHQ_TOKEN ? "none" : raw.AHQ_URL === local ? "local" : "server",
+    platform: process.platform,
     configExists: existsSync(join(dir, "config.env")),
     config,
-    projects: valid ? readProjects() : [],
+    projects,
     groups: valid ? readGroups() : [],
   };
 }
@@ -286,14 +316,24 @@ export function appState(): AppState {
 // ---------- Status ----------
 /** Planner và worker ở hai tmux server riêng (lib/common.sh: AHQ_TMUX_P, AHQ_TMUX_W): worker bị macOS Force Quit kèm
  *  cả tmux server của nó thì planner không chết theo. Mọi lệnh tmux của app phải kèm -L đúng server. */
+const NS = process.env.AHQ_NS ? `-${process.env.AHQ_NS}` : ""; // bản tách riêng để thử, xem lib/os.sh
 export function tmuxArgs(session: string, ...args: string[]) {
-  return ["-L", session === "planner" ? "ahq-planner" : "ahq-workers", ...args];
+  return ["-L", `ahq${NS}-${session === "planner" ? "planner" : "workers"}`, ...args];
 }
 async function tmuxWindows(session: string) {
   const result = await run("tmux", tmuxArgs(session, "list-windows", "-t", session, "-F", "#W"));
   return result.code === 0 ? result.output.split("\n").filter(Boolean) : null;
 }
-async function launchd(label: string) {
+/** Tác vụ nền: launchd trên macOS, systemd trên Linux (lib/os.sh tạo). */
+async function service(name: string) {
+  if (process.platform !== "darwin") {
+    const unit = `agenthq${NS}-${name}`;
+    const enabled = await run("systemctl", ["--user", "is-enabled", `${unit}.timer`, `${unit}.service`]);
+    if (!/^enabled$/m.test(enabled.output)) return { ok: false, detail: "chưa cài" };
+    const failed = await run("systemctl", ["--user", "is-failed", `${unit}.service`]);
+    return failed.output.trim() === "failed" ? { ok: false, detail: "lần cuối bị lỗi" } : { ok: true, detail: "đã nạp" };
+  }
+  const label = `com.agenthq${NS}.${name}`;
   const result = await run("launchctl", [
     "print",
     `gui/${userInfo().uid}/${label}`,
@@ -320,8 +360,8 @@ export async function systemStatus(): Promise<SystemStatus> {
   const [planner, workers, dispatcher, start] = await Promise.all([
     tmuxWindows("planner"),
     tmuxWindows("workers"),
-    launchd("com.agenthq.dispatcher"),
-    launchd("com.agenthq.start"),
+    service("dispatcher"),
+    service("start"),
   ]);
   const config = readConfig();
   let board = { ok: false, detail: "chưa đặt AHQ_URL" };
@@ -356,7 +396,7 @@ export async function systemStatus(): Promise<SystemStatus> {
         ok: !!workers,
         detail: workers ? `${workerWindows.length} worker đang chạy` : "không chạy",
       },
-      { name: "Dispatcher (launchd)", ...dispatcher },
+      { name: "Dispatcher", ...dispatcher },
       { name: "Tự chạy khi đăng nhập", ...start },
       {
         name: "Cấu hình",
@@ -376,7 +416,7 @@ const SCRIPTS: Record<Action, { file: string; timeout: number; args?: string[] }
   stop: { file: "stop.sh", timeout: 30000 },
   // "app": dispatcher ghi lại lượt này là do người dùng bấm trong app
   dispatch: { file: "dispatcher.sh", timeout: 120000, args: ["app"] },
-  install: { file: "install.sh", timeout: 300000 },
+  install: { file: "setup.sh", timeout: 300000 },
 };
 export function runAction(action: Action) {
   const script = SCRIPTS[action];

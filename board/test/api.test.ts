@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ORIGIN, PASSWORD, agent, makeEnv, raw } from "./helpers";
-import { exec } from "../server/types";
+import { handleRequest } from "../server/index";
+import { exec, type Env } from "../server/types";
 
 test("health needs no auth; api needs token or session", async () => {
   const env = await makeEnv();
@@ -383,4 +384,32 @@ test("groups: list from the Mac replaces the old one, web is read-only", async (
     body: JSON.stringify({ groups: [] }),
   });
   assert.equal(write.status, 403);
+});
+
+const plain = (env: Env, path: string, init: RequestInit = {}) =>
+  handleRequest(new Request(`${ORIGIN}${path}`, init), env, {});
+
+test("app login link: chỉ khi bật, cần token, dùng một lần", async () => {
+  const off = await makeEnv();
+  assert.equal((await agent(off, "POST", "/api/app-login")).status, 404);
+  const env = await makeEnv({ APP_LOGIN: "1" });
+  assert.equal(
+    (
+      await plain(env, "/api/app-login", {
+        method: "POST",
+        headers: { Origin: ORIGIN },
+      })
+    ).status,
+    401,
+  );
+  const link = await agent(env, "POST", "/api/app-login");
+  const first = await plain(env, link.body.path);
+  assert.equal(first.status, 302);
+  const cookie = first.headers.get("Set-Cookie")!.split(";")[0];
+  assert.equal(
+    (await plain(env, "/api/session", { headers: { Cookie: cookie } })).status,
+    200,
+  );
+  assert.equal((await plain(env, link.body.path)).status, 401);
+  assert.equal((await plain(off, link.body.path)).status, 200); // tắt: trả trang web như mọi đường dẫn khác
 });

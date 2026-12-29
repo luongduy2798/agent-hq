@@ -79,8 +79,8 @@ export const CONFIG_FIELDS: readonly {
   /** Có mục riêng trong Cài đặt, không hiện ở bảng config.env. */
   own?: boolean;
 }[] = [
-  { key: "AHQ_URL", label: "Board URL", secret: false },
-  { key: "AHQ_TOKEN", label: "Board API token", secret: true },
+  { key: "AHQ_URL", own: true, label: "Board URL", secret: false },
+  { key: "AHQ_TOKEN", own: true, label: "Board API token", secret: true },
   { key: "MAX_WORKERS", label: "Số worker chạy cùng lúc", secret: false },
   {
     key: "AUTO_PR",
@@ -167,6 +167,11 @@ export interface TaskBrief {
 export interface AppState {
   hqDir: string;
   hqValid: boolean;
+  /** false: hiện màn cài lần đầu thay cho các tab. */
+  setupDone: boolean;
+  /** local: board chạy trên máy này; server: board ở nơi khác; none: chưa chọn. */
+  board: "local" | "server" | "none";
+  platform: string;
   configExists: boolean;
   /** Plain values for normal keys; "" or "•••" (set) for secrets. */
   config: Record<string, string>;
@@ -348,9 +353,32 @@ export interface ActionResult {
   output: string;
 }
 
+/** "setup": chạy một việc cài đặt có sẵn trong terminal của app (lib/tools.sh), window là tên việc. */
 export interface PtyTarget {
-  session: "planner" | "workers";
+  session: "planner" | "workers" | "setup";
   window: string;
+}
+export type SetupTask = "install" | "login-claude" | "login-github";
+/** Một dòng của lib/tools.sh check: công cụ hoặc tài khoản. */
+export interface ToolStatus {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+export interface RepoInfo {
+  path: string;
+  name: string;
+  branch: string;
+  /** Vì sao chưa dùng được repo này (không phải git, chưa có origin...). */
+  problem?: string;
+}
+export type BoardChoice = { kind: "local" } | { kind: "code"; code: string } | { kind: "manual"; url: string; token: string };
+export interface UpdateState {
+  current: string;
+  /** Có bản mới hơn bản đang chạy. */
+  latest?: string;
+  phase: "idle" | "installing";
+  error?: string;
 }
 
 export interface Bounds {
@@ -362,7 +390,15 @@ export interface Bounds {
 
 export interface AgentHQApi {
   getState(): Promise<AppState>;
-  chooseHqDir(): Promise<AppState>;
+  /** Đã cài xong (hoặc người dùng bấm Để sau): không hiện màn cài lần đầu nữa. */
+  finishSetup(): Promise<AppState>;
+  tools(): Promise<ToolStatus[]>;
+  /** Bật board trên máy này, hoặc nối board trên server bằng mã kết nối. */
+  chooseBoard(choice: BoardChoice): Promise<AppState>;
+  repoInfo(path: string): Promise<RepoInfo>;
+  update(): Promise<UpdateState>;
+  installUpdate(): Promise<UpdateState>;
+  onUpdate(handler: (state: UpdateState) => void): () => void;
   saveConfig(values: Record<string, string>): Promise<AppState>;
   saveProjects(projects: Project[]): Promise<AppState>;
   /** Ghi groups.conf rồi mở/đóng cửa sổ planner cho khớp (ahq planners). */

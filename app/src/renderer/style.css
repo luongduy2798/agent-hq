@@ -468,15 +468,19 @@ table.projects {
 .discord h2 {
   margin: 0;
 }
-.discord .steps {
+.steps {
   margin: 0 0 12px;
   padding-left: 20px;
 }
-.discord .steps li {
+.steps li {
   margin: 6px 0;
 }
-.discord .steps .inline {
-  margin-top: 6px;
+.steps .inline {
+  margin: 6px 0;
+}
+.steps input {
+  flex: 1 1 220px;
+  max-width: 480px;
 }
 .discord input[type="password"] {
   flex: 1 1 280px;
@@ -501,6 +505,145 @@ table.projects {
 }
 .discord a.button:hover {
   border-color: var(--accent);
+}
+
+/* ---------- Cài lần đầu, chọn board, cập nhật ---------- */
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+}
+.check-row button {
+  margin-left: auto;
+}
+.tick {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+.tick.ok {
+  border-color: transparent;
+  background: #15281f;
+  color: #8fe0b5;
+}
+.choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.choice {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  text-align: left;
+  padding: 14px 16px;
+}
+.choice span {
+  color: var(--muted);
+}
+.choice em {
+  font-style: normal;
+  color: #8fe0b5;
+  overflow-wrap: anywhere;
+}
+.choice.on {
+  border-color: var(--accent);
+}
+.command {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0;
+}
+.command code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+  background: #100e0c;
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+button.link {
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  color: var(--accent);
+}
+.setup-terminal {
+  margin-top: 10px;
+}
+.setup-terminal .terminal-wrap {
+  position: relative;
+  height: 280px;
+  margin-bottom: 10px;
+}
+.welcome {
+  height: 100%;
+  padding: 0 24px 32px;
+}
+.welcome > * {
+  max-width: 760px;
+  margin-inline: auto;
+}
+.welcome-bar {
+  height: 40px;
+  max-width: none;
+}
+.welcome header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.welcome header img {
+  width: 52px;
+}
+.welcome h1 {
+  margin: 0;
+}
+.welcome header p {
+  margin: 2px 0 0;
+}
+.setup-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 15px;
+  text-align: left;
+}
+.setup-head:hover:not(:disabled) {
+  background: none;
+}
+.setup-step.open .setup-head {
+  margin-bottom: 10px;
+}
+.welcome-end {
+  margin-top: 18px;
+}
+button.big {
+  padding: 10px 20px;
+}
+.update {
+  display: grid;
+  gap: 6px;
+  margin: 0 10px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  font-size: 12.5px;
 }
 
 /* ---------- Epics ---------- */

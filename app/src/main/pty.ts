@@ -1,8 +1,10 @@
 import type { WebContents } from "electron";
 import * as pty from "node-pty";
-import type { PtyTarget } from "../shared/types";
+import { join } from "node:path";
+import type { PtyTarget, SetupTask } from "../shared/types";
 import { childEnv, hqDir, run, tmuxArgs } from "./hq";
 
+const SETUP_TASKS = ["install", "login-claude", "login-github"] as const satisfies readonly SetupTask[];
 const terminals = new Map<string, pty.IPty>();
 let counter = 0;
 
@@ -17,6 +19,11 @@ export async function openTerminal(
   cols: number,
   rows: number,
 ) {
+  if (target.session === "setup") {
+    // Chỉ chạy đúng các việc cài đặt có sẵn, trang giao diện không truyền lệnh tùy ý vào được
+    if (!(SETUP_TASKS as readonly string[]).includes(target.window)) throw new Error("Không rõ việc cần cài");
+    return attach(sender, "/bin/bash", [join(hqDir(), "lib/tools.sh"), target.window], cols, rows);
+  }
   if (!["planner", "workers"].includes(target.session))
     throw new Error("Phiên tmux không hợp lệ");
   if (!/^[\w.-]{1,60}$/.test(target.window))
@@ -27,8 +34,8 @@ export async function openTerminal(
       `Phiên tmux "${target.session}" chưa chạy. Vào mục Hệ thống và bấm Start.`,
     );
   const view = `ahq-app-${process.pid}-${++counter}`;
-  const id = `pty-${counter}`;
-  const term = pty.spawn(
+  return attach(
+    sender,
     "tmux",
     tmuxArgs(
       target.session,
@@ -48,14 +55,20 @@ export async function openTerminal(
       "-t",
       `${view}:${target.window}`,
     ),
-    {
-      name: "xterm-256color",
-      cols: Math.max(cols, 20),
-      rows: Math.max(rows, 5),
-      cwd: hqDir(),
-      env: childEnv() as Record<string, string>,
-    },
+    cols,
+    rows,
   );
+}
+
+function attach(sender: WebContents, file: string, args: string[], cols: number, rows: number) {
+  const id = `pty-${++counter}`;
+  const term = pty.spawn(file, args, {
+    name: "xterm-256color",
+    cols: Math.max(cols, 20),
+    rows: Math.max(rows, 5),
+    cwd: hqDir(),
+    env: childEnv() as Record<string, string>,
+  });
   terminals.set(id, term);
   term.onData((data) => {
     if (!sender.isDestroyed()) sender.send("pty:data", id, data);

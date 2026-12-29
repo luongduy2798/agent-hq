@@ -1,13 +1,29 @@
-# agent-hq
+# Agent HQ
 
-Hệ thống agent chạy tự động trên Mac, dùng được cho nhiều dự án.
+Giao việc cho Claude Code như giao cho một đội: bạn nhắn mục tiêu cho **planner**, planner chia thành task, nhiều **worker** làm song song trên bản sao riêng của repo, xong thì ghép lại và tạo PR.
+
+## Cài đặt
+macOS (bản Linux và Windows đang làm):
+```bash
+curl -fsSL https://github.com/luongduy2798/agent-hq/releases/latest/download/install.sh | sh
+```
+Cài xong app tự mở và dẫn qua ba bước: công cụ và tài khoản, board, dự án. Cần có tài khoản Claude trả phí và tài khoản GitHub của bạn.
+
+| Board | Hợp với | Cần gì |
+|---|---|---|
+| **Trên máy này** | Dùng một mình, ngồi ở máy | Không cần gì, app tự chạy board |
+| **Trên server** | Muốn mở board từ điện thoại, máy khác | Một server Linux có Docker và một tên miền. App hướng dẫn từng bước |
+
+Có bản mới thì app báo, bấm **Cập nhật**. Chạy lại lệnh cài cũng được. Cấu hình, kế hoạch, dữ liệu board nằm ở `~/.agent-hq` và không bị đụng tới khi cập nhật.
+
+## Hệ thống gồm gì
 
 | Thành phần | Là gì | Model |
 |---|---|---|
 | **Planner** (mỗi dự án một) | Session Claude Code trực trong tmux, nắm code và kế hoạch. Lập kế hoạch, tạo task, trả lời worker, kiểm tra epic khi bạn yêu cầu | Opus |
-| **Dispatcher** | Script do launchd chạy mỗi 2 phút, và chạy ngay mỗi khi task đổi trạng thái. Mở khóa task đã hết phụ thuộc, mở worker, báo câu hỏi tồn đọng, dọn worktree | Không dùng model |
+| **Dispatcher** | Tác vụ nền chạy mỗi 2 phút, và chạy ngay mỗi khi task đổi trạng thái. Mở khóa task đã hết phụ thuộc, mở worker, báo câu hỏi tồn đọng, dọn worktree | Không dùng model |
 | **Worker** (mỗi task một) | `claude -p` trong git worktree riêng. Code, chạy test, commit, `ahq finish`, rồi được tự ghép vào nhánh epic trên máy. Hoặc dừng lại hỏi | Planner chọn theo từng task |
-| **Board** ([agent-hq-board](https://github.com/luongduy2798/agent-hq-board)) | Service riêng (SQLite + web kanban), chạy trên Ubuntu hoặc local. Lưu trạng thái, phụ thuộc, câu hỏi, PR, chi phí. | Không dùng model |
+| **Board** ([board/](board/README.md)) | Service riêng (SQLite + web kanban), chạy ngay trên máy hoặc trên server. Lưu trạng thái, phụ thuộc, câu hỏi, PR, chi phí. | Không dùng model |
 | **Bạn** | Giao mục tiêu, trả lời câu hỏi planner không tự quyết được, kiểm tra epic khi dev xong rồi tạo PR vào nhánh chính | |
 
 Ở xa máy Mac (ví dụ ở nhà): planner bật Remote Control (`PLANNER_REMOTE_CONTROL=1`, mặc định), nên mỗi planner hiện trên claude.ai/code và app Claude trên điện thoại với tên `planner-<dự án>` (hoặc `planner-<nhóm>`). Nhắn cho planner như ngồi ở máy: giao mục tiêu, hỏi tình hình, xem epic, tạo PR, `ahq dispatch` để task Ready chạy ngay. Board web dùng để xem và kéo task, trả lời câu hỏi của worker. Máy Mac cần bật và có mạng.
@@ -24,7 +40,7 @@ Ví dụ app và server là hai repo git riêng nhưng hay làm chung tính năn
 
 ```
 Bạn ──/ahq-plan──▶ Planner ──ahq add──▶ Board (Ready / Waiting)
-                       ▲                        │ dispatcher (launchd)
+                       ▲                        │ dispatcher
                hỏi     │                        ▼
                        └──────── Worker (worktree) ──ahq finish──▶ tự ghép vào epic/* trên máy ──▶ Done ──▶ task sau chạy ngay
 Xong cả epic ──▶ báo bạn ──▶ bạn kiểm tra (tab Epic trong app) ──▶ ahq pr <epic> ──▶ PR vào main
@@ -45,22 +61,20 @@ Planner trực tự dùng các skill khi nhận tin nhắn của worker. Bạn c
 
 Chỉ để **một planner trực** cho mỗi dự án nhận câu hỏi của worker. Session bạn tự mở thì dùng để lập kế hoạch và xem tình hình.
 
-## Cài đặt
-Cách nhanh: đặt thư mục ở `~/agent-hq`, mở Terminal, rồi chạy `cd ~/agent-hq && claude`. Gõ `/ahq-setup` (nếu skill chưa được cài thì nói "đọc skills/ahq-setup/SKILL.md và cài đặt giúp tôi"). Claude Code làm từng bước và hỏi bạn token khi cần.
+## Bản chạy từ mã nguồn
+Dành cho người muốn sửa agent-hq. Clone repo vào `~/agent-hq`, app thấy thư mục có `.git` thì dùng thẳng và không bao giờ ghi đè; cập nhật bằng `git pull`.
+1. `brew install tmux gh jq`, đăng nhập `gh auth login` và Claude Code.
+2. `./setup.sh`: lần đầu tạo `config.env`, `projects.conf` và báo còn thiếu gì. Chạy lại được bất cứ lúc nào.
+3. Điền `AHQ_URL`, `AHQ_TOKEN` trong `config.env` (board: xem [board/README.md](board/README.md)), thêm dự án vào `projects.conf`: `tên|đường dẫn repo|nhánh chính|lệnh test`.
+4. Chạy lại `./setup.sh`, rồi thêm `export PATH="$HOME/agent-hq/bin:$PATH"` vào `~/.zshrc`.
+5. App: `cd app && npm ci && npm start`. Đóng gói: `npm run dist`.
 
-Cài tay:
-1. `brew install tmux gh jq`, rồi `gh auth login`. Claude Code phải đã đăng nhập.
-2. `cd ~/agent-hq && ./install.sh`. Lần đầu nó tạo `config.env` và `projects.conf` rồi dừng.
-3. Sửa `projects.conf`, mỗi dòng: `tên|đường dẫn repo|nhánh chính|lệnh test`. Repo nên nằm ngoài Documents/Desktop/Downloads. macOS không cho tiến trình launchd đọc các thư mục đó. Khi tmux đang chạy (mở từ app hoặc Terminal), lượt định kỳ của dispatcher tự chuyển sang tmux để có quyền. Nếu git vẫn không đọc được repo thì lệnh dọn bỏ qua dự án đó, không xóa gì.
-   Xóa dự án: nút **Xóa** ở tab Cài đặt của app, hoặc `ahq remove-project <tên> [--delete-tasks]`. Lệnh đóng planner, xóa worktree và state của dự án, cất `plans/<tên>.md` vào `plans/archive/`, bỏ khỏi `projects.conf` và xóa dự án trên board (mặc định hủy task còn mở và giữ task cũ để tra cứu; `--delete-tasks` xóa hẳn). Thư mục repo và nhánh trên GitHub giữ nguyên.
-4. **Board:** dựng [agent-hq-board](https://github.com/luongduy2798/agent-hq-board) theo README của repo đó (`make setup && make up` trên Ubuntu, hoặc `npm run dev` ở local). Điền `AHQ_URL` và `AHQ_TOKEN` (giá trị `API_TOKEN` trong `.env` của board) vào `config.env`.
-5. **Telegram:**
-   1. Nhắn @BotFather, `/newbot`, rồi điền token vào `TELEGRAM_BOT_TOKEN`.
-   2. Nhắn bot một câu, chạy `./notify.sh --chat-id`, rồi điền `TELEGRAM_CHAT_ID`.
-6. `./install.sh`: cài skill, quyền, launchd, rồi mở planner và workers.
-7. `tmux -L ahq-planner attach -t planner`, chấp nhận tin tưởng thư mục nếu được hỏi, và dặn planner: "Tìm hiểu repo và ghi phần Ghi chú về codebase vào file kế hoạch".
-8. Thêm vào `~/.zshrc`: `export PATH="$HOME/agent-hq/bin:$PATH"`.
-9. macOS: System Settings > Energy (hoặc Battery > Options), bật **Prevent automatic sleeping when the display is off**.
+## Cần biết
+- **Chỗ để repo:** nên nằm ngoài Documents, Desktop, Downloads. macOS không cho tác vụ nền đọc các thư mục đó. Khi tmux đang chạy (mở từ app hoặc Terminal), lượt định kỳ của dispatcher tự chuyển sang tmux để có quyền. Nếu git vẫn không đọc được repo thì lệnh dọn bỏ qua dự án đó, không xóa gì.
+- **Xóa dự án:** nút **Xóa** ở tab Cài đặt của app, hoặc `ahq remove-project <tên> [--delete-tasks]`. Lệnh đóng planner, xóa worktree và state của dự án, cất `plans/<tên>.md` vào `plans/archive/`, bỏ khỏi `projects.conf` và xóa dự án trên board (mặc định hủy task còn mở và giữ task cũ để tra cứu; `--delete-tasks` xóa hẳn). Thư mục repo và nhánh trên GitHub giữ nguyên.
+- **Telegram (không bắt buộc):** nhắn @BotFather, `/newbot`, điền token vào `TELEGRAM_BOT_TOKEN` trong tab Cài đặt. Nhắn bot một câu, bấm **Lấy Chat ID**.
+- **Máy phải thức:** bật **Prevent automatic sleeping when the display is off** trong System Settings > Energy (hoặc Battery > Options).
+- **Planner mới:** dặn "Tìm hiểu repo và ghi phần Ghi chú về codebase vào file kế hoạch".
 
 ## Dùng hằng ngày
 | Việc | Cách |
@@ -72,7 +86,7 @@ Cài tay:
 | Xem worker | `tmux -L ahq-workers attach -t workers`; log: `tail -f ~/agent-hq/logs/T-<số>.log` |
 | Kiểm tra kết quả | Tab **Epic** trong app (diff, mở thư mục), hoặc thư mục `worktrees/epic/<dự án>/<tên>` (trường `worktree` trong `ahq epics`). Xong thì `ahq pr <tên>` (hoặc nút Tạo PR) để tạo PR vào nhánh chính |
 | Thêm task vào epic đang làm | `/ahq-plan` như thường: planner thêm vào epic chưa merge. Epic đã có PR thì chạy lại `ahq pr <tên>` để cập nhật PR |
-| Thêm dự án | Thêm dòng vào `projects.conf`, rồi `./install.sh` |
+| Thêm dự án | Mục **Dự án** ở tab Cài đặt của app, hoặc thêm dòng vào `projects.conf` rồi `./setup.sh` |
 | Nhiều repo một planner | Thêm dòng vào `groups.conf`, rồi `ahq planners` (hoặc mục Nhóm dự án trong app) |
 | Planner hội thoại mới | `rm state/planner-<dự án hoặc nhóm>.sid`, thoát planner (nó tự mở lại). Kế hoạch vẫn giữ |
 | Tạm dừng / chạy lại | `./stop.sh` (dispatcher ngừng giao task, đóng planner và worker, task dở về Resume) / `./start.sh`. Khi tạm dừng, đăng nhập lại Mac cũng không tự chạy |
@@ -202,22 +216,29 @@ cost_usd là chi phí quy đổi theo giá API do Claude Code báo, dùng để 
 agent-hq/
 ├── bin/ahq                    lệnh quản lý task
 ├── lib/common.sh             hàm dùng chung (board API, dự án, Telegram)
+├── lib/os.sh                 chỗ khác nhau giữa macOS và Linux (tác vụ nền, giữ máy thức, date, sed)
+├── lib/tools.sh              kiểm tra và cài công cụ, đăng nhập
+├── lib/board-local.sh        chạy board ngay trên máy
 ├── lib/discord.py            tin Discord vào planner, planner trả lời lên kênh
 ├── lib/planner-events.py     báo mọi sự kiện vào khung chat planner, phát hiện đứng việc
-├── skills/                   7 skill (install.sh copy vào ~/.claude/skills)
+├── skills/                   7 skill (setup.sh copy vào ~/.claude/skills)
 ├── templates/                quyền planner/worker, mẫu kế hoạch
 ├── plans/<dự án>.md          kế hoạch và quyết định của từng dự án (hoặc nhóm: plans/<nhóm>.md)
 ├── dispatcher.sh  worker-run.sh  planner-loop.sh  start.sh  stop.sh
-├── install.sh  uninstall.sh  notify.sh
+├── setup.sh  uninstall.sh  notify.sh
+├── app/                      app Agent HQ (Electron), mang theo các file trên và board
+├── board/                    board: API + web kanban
+├── scripts/                  lệnh cài app và lệnh dựng board trên server
 ├── config.env  projects.conf (tạo khi cài)  groups.conf (nhóm dự án)  discord.conf (kênh Discord), tùy chọn
 └── logs/  state/  worktrees/ (tạo khi chạy)
 ```
 
 ## Xử lý sự cố
+- **Board trên máy không chạy:** xem `logs/board.log`, rồi `lib/board-local.sh restart`.
 - **Không kết nối được board:** `curl -fsS "$AHQ_URL/healthz"`; lỗi 401 nghĩa là `AHQ_TOKEN` khác `API_TOKEN` của board.
 - **Không thấy worker chạy:** xem `logs/agent-hq.log` và `logs/launchd-dispatcher.log`. Chạy thử `./dispatcher.sh`.
 - **Worker lỗi ngay:** xem `logs/T-<số>.err`. Nếu báo không nhận ra một flag, chạy `claude update`.
 - **Task kẹt ở In progress sau khi khởi động lại máy:** `ahq status <id> Resume` (hoặc `Ready` để làm lại).
 - **Planner liên tục thoát:** xem cửa sổ planner trong tmux. Thử `rm state/planner-<dự án>.sid`.
 - **Worktree thừa:** dispatcher tự dọn worktree của task Done/Cancelled. Còn sót thì `git -C <repo> worktree list`, rồi `git -C <repo> worktree remove --force <đường dẫn>`. Epic đã merge mà chưa được dọn: `ahq cleanup <tên> --dry-run` để xem lý do.
-- **Sửa skill:** sửa trong `skills/`, rồi chạy lại `./install.sh` để copy sang `~/.claude/skills`.
+- **Sửa skill:** sửa trong `skills/`, rồi chạy lại `./setup.sh` để copy sang `~/.claude/skills`.

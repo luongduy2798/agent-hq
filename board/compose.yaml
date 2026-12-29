@@ -1,3 +1,5 @@
+# Tên cố định để dữ liệu (volume) giữ nguyên dù thư mục đặt tên gì
+name: agent-hq-board
 services:
   agent-hq-board:
     build:
@@ -9,11 +11,6 @@ services:
       DB_PATH: /data/agent-hq-board.sqlite
     expose:
       - "8790"
-    networks:
-      default: {}
-      proxy:
-        aliases:
-          - agent-hq-board
     volumes:
       - agent-hq-board-data:/data
     restart: unless-stopped
@@ -28,11 +25,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
-
-networks:
-  proxy:
-    external: true
-    name: chillix-proxy
 
 volumes:
   agent-hq-board-data:

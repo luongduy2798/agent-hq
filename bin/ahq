@@ -614,7 +614,7 @@ case "$cmd" in
       echo "Kiểm tra: full: worker chạy test, lint, build trước khi báo xong."
     fi
     if claude_limited; then
-      echo "Worker Claude tạm dừng tới $(date -r "$(head -n1 "$HQ/state/claude-limit")" '+%H:%M %d/%m') ($(sed -n 2p "$HQ/state/claude-limit"))"
+      echo "Worker Claude tạm dừng tới $(date_of "$(head -n1 "$HQ/state/claude-limit")" '+%H:%M %d/%m') ($(sed -n 2p "$HQ/state/claude-limit"))"
     fi ;;
 
   list)
@@ -1308,7 +1308,7 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
     if [ -z "${1:-}" ]; then echo "${WORKER_PROVIDER:-claude}"; exit 0; fi
     case "$1" in claude|codex) ;; *) die "Dùng: ahq provider [claude|codex]" ;; esac
     if grep -q '^WORKER_PROVIDER=' "$cfg"; then
-      sed -i '' "s/^WORKER_PROVIDER=.*/WORKER_PROVIDER=\"$1\"/" "$cfg"
+      sed_i "s/^WORKER_PROVIDER=.*/WORKER_PROVIDER=\"$1\"/" "$cfg"
     else
       [ -n "$(tail -c1 "$cfg")" ] && echo >> "$cfg"
       printf 'WORKER_PROVIDER="%s"\n' "$1" >> "$cfg"

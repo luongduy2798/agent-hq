@@ -1,7 +1,7 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   type Action,
@@ -39,6 +39,7 @@ import "@fontsource/jetbrains-mono/500.css";
 import "./style.css";
 import logo from "./logo-mark.svg";
 import { DiscordPanel } from "./discord";
+import { BoardChooser, ToolsPanel, UpdateBar, Welcome } from "./setup";
 
 declare global {
   interface Window {
@@ -138,14 +139,15 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (state && (!state.hqValid || !state.config.AHQ_URL || !state.config.AHQ_TOKEN)) setTab("settings");
-  }, [state?.hqValid]);
+    if (state?.setupDone && state.board === "none") setTab("settings");
+  }, [state?.setupDone]);
 
   useEffect(() => {
     if (tab !== "board") api.boardBounds(null);
   }, [tab]);
 
   if (!state) return <div className="loading">Đang tải…</div>;
+  if (!state.setupDone) return <Welcome api={api} Terminal={Terminal} state={state} setState={setState} />;
   const badge = (id: Tab) =>
     id === "board" && summary?.needs.length ? (
       <span className="badge">{summary.needs.length}</span>
@@ -172,6 +174,7 @@ function App() {
           </button>
         ))}
         <div className="spacer" />
+        <UpdateBar api={api} />
         <SummaryBox
           summary={summary}
           epics={epics}
@@ -487,7 +490,7 @@ function BoardTab({ state }: { state: AppState }) {
       {state.config.AHQ_URL ? (
         <div className="board-area" ref={area} />
       ) : (
-        <div className="empty">Chưa đặt Board URL. Vào Cài đặt để nhập AHQ_URL và AHQ_TOKEN.</div>
+        <div className="empty">Chưa chọn board. Vào Cài đặt, mục Board.</div>
       )}
       {!ready && state.config.AHQ_URL && <div className="hint">Thiếu AHQ_TOKEN: thông báo và tray sẽ không chạy.</div>}
     </div>
@@ -1345,7 +1348,10 @@ function EpicsTab({ state }: { state: AppState }) {
 }
 
 // ---------- Terminal ----------
-function Terminal({ target }: { target: PtyTarget }) {
+/** onEnd: có thì chữ cuối cùng vẫn để đọc khi lệnh chạy xong, không che bằng nút Kết nối lại. */
+function Terminal({ target, onEnd }: { target: PtyTarget; onEnd?: () => void }) {
+  const end = useRef(onEnd);
+  end.current = onEnd;
   const box = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
   const [ended, setEnded] = useState(false);
@@ -1372,7 +1378,9 @@ function Terminal({ target }: { target: PtyTarget }) {
     let disposed = false;
     const offData = api.onPtyData((pid, data) => pid === id && term.write(data));
     const offExit = api.onPtyExit((pid) => {
-      if (pid === id) setEnded(true);
+      if (pid !== id) return;
+      if (end.current) end.current();
+      else setEnded(true);
     });
     api
       .ptyOpen(target, term.cols, term.rows)
@@ -1850,8 +1858,8 @@ function SystemTab() {
       </div>
 
       <div className="actions">
-        <button disabled={!!busy} onClick={() => runAction("install")} title="Kiểm tra công cụ, tạo lại launchd, copy skills">
-          {busy === "install" ? "Đang cài…" : "Cài lại (install.sh)"}
+        <button disabled={!!busy} onClick={() => runAction("install")} title="Kiểm tra công cụ, tạo lại tác vụ nền, chép skill">
+          {busy === "install" ? "Đang cài…" : "Cài lại"}
         </button>
       </div>
 
@@ -1936,19 +1944,27 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
       </header>
       {notice && !notice.where && <div className={notice.ok ? "notice ok" : "notice bad"}>{notice.text}</div>}
 
-      <section className="panel">
-        <h2>Thư mục agent-hq</h2>
-        <div className="inline">
-          <code>{state.hqDir}</code>
-          {!state.hqValid && <span className="warn">không tìm thấy bin/ahq</span>}
-          <button disabled={busy} onClick={() => act(() => api.chooseHqDir(), "Đã đổi thư mục")}>
-            Chọn…
-          </button>
-        </div>
-      </section>
+      {!state.hqValid && <div className="notice bad">Không thấy phần chạy của Agent HQ ở {state.hqDir}. Cài lại app.</div>}
 
       {state.hqValid && (
         <>
+          <section className="panel">
+            <h2>Board</h2>
+            <BoardChooser
+              api={api}
+              state={state}
+              onDone={(s) => {
+                setState(s);
+                setNotice({ ok: true, text: "Đã nối board" });
+              }}
+            />
+          </section>
+
+          <section className="panel">
+            <h2>Công cụ và tài khoản</h2>
+            <ToolsPanel api={api} Terminal={Terminal} />
+          </section>
+
           <section className="panel">
             <h2>config.env</h2>
             {!state.configExists && <p className="muted">Chưa có config.env; lưu sẽ tạo từ config.example.env.</p>}
@@ -2188,4 +2204,29 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
   );
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+/** Giao diện lỗi thì báo và cho mở lại, không để màn hình trống. */
+class ErrorScreen extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    return (
+      <div className="loading">
+        <p>Giao diện gặp lỗi. Planner và worker vẫn chạy bình thường.</p>
+        <pre className="output">{error.stack || error.message}</pre>
+        <button className="primary" onClick={() => this.setState({ error: null })}>
+          Mở lại
+        </button>
+      </div>
+    );
+  }
+}
+
+createRoot(document.getElementById("root")!).render(
+  <ErrorScreen>
+    <App />
+  </ErrorScreen>,
+);

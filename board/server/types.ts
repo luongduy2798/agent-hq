@@ -5,9 +5,13 @@ export interface Env {
   assets: StaticAssets;
   APP_ORIGIN: string;
   TRUSTED_PROXY_IP?: string;
+  /** Tên container của proxy đứng trước, thay cho IP cố định. */
+  TRUSTED_PROXY_HOST?: string;
   ADMIN_PASSWORD_HASH: string;
   SESSION_SECRET: string;
   API_TOKEN: string;
+  /** "1": app Agent HQ dùng API_TOKEN lấy link đăng nhập một lần (board chạy ngay trên máy, không ai biết mật khẩu). */
+  APP_LOGIN?: string;
 }
 export interface PreparedStatement {
   bind(...values: unknown[]): PreparedStatement;

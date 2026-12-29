@@ -119,6 +119,9 @@ export async function login(
   );
   if (!(await passwordMatches(password, env.ADMIN_PASSWORD_HASH)))
     throw new AppError("invalid_password", 401);
+  return newSession(env);
+}
+async function newSession(env: Env) {
   const token = randomToken(),
     csrf = randomToken();
   exec(env, "DELETE FROM sessions WHERE expires_at<?", now());
@@ -130,6 +133,22 @@ export async function login(
     later(604800000),
   );
   return { token, csrf };
+}
+
+// Link đăng nhập một lần cho app: dùng được một lần, trong 60 giây
+const appCodes = new Map<string, number>();
+export function appLoginCode() {
+  for (const [code, until] of appCodes)
+    if (until < Date.now()) appCodes.delete(code);
+  const code = randomToken();
+  appCodes.set(code, Date.now() + 60000);
+  return code;
+}
+export async function appLogin(env: Env, code: string) {
+  const until = appCodes.get(code);
+  appCodes.delete(code);
+  if (!until || until < Date.now()) throw new AppError("link_expired", 401);
+  return newSession(env);
 }
 export async function jsonBody(
   request: Request,

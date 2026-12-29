@@ -1,17 +1,11 @@
 #!/bin/bash
-# Gỡ launchd, dừng planner/workers, xóa skill agent-* khỏi ~/.claude/skills.
+# Gỡ tác vụ nền, dừng planner/workers, xóa skill ahq-* khỏi ~/.claude/skills.
 # Không xóa task trên board, kế hoạch, log hay cấu hình trong thư mục này.
 HQ="$(cd "$(dirname "$0")" && pwd)"
-LA="$HOME/Library/LaunchAgents"
-for n in dispatcher start; do
-  launchctl bootout "gui/$(id -u)" "$LA/com.agenthq.$n.plist" 2>/dev/null
-  rm -f "$LA/com.agenthq.$n.plist"
-done
+source "$HQ/lib/common.sh"
+for n in dispatcher start; do svc_remove "$n"; done
 "$HQ/stop.sh"
-# Hai tmux server (launchd giữ luôn chạy): gỡ sau stop.sh, khi task đang chạy đã được trả về Resume
-for n in tmux-planner tmux-workers; do
-  launchctl bootout "gui/$(id -u)/com.agenthq.$n" 2>/dev/null
-  rm -f "$LA/com.agenthq.$n.plist"
-done
+# Hai tmux server (luôn chạy) và board trên máy: gỡ sau stop.sh, khi task đang chạy đã được trả về Resume
+for n in tmux-planner tmux-workers board; do svc_remove "$n"; done
 for d in "$HQ"/skills/*/; do rm -rf "$HOME/.claude/skills/$(basename "$d")"; done
-echo "Đã gỡ. Worktree còn lại xem bằng: git -C <repo> worktree list"
+echo "Đã gỡ. Dữ liệu còn ở $HQ (dữ liệu board trên máy: $HQ/state/board). Worktree còn lại xem bằng: git -C <repo> worktree list"

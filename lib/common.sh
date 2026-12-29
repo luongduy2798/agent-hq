@@ -11,6 +11,7 @@ else
   echo "Thiếu $HQ/config.env (copy từ config.example.env)" >&2
   exit 1
 fi
+source "$HQ/lib/os.sh"
 export PATH="$HQ/bin:$PATH"
 # PATH gốc (trước khi thêm Node của dự án), giữ qua các tiến trình con để load_project đổi dự án không cộng dồn
 export AHQ_BASE_PATH="${AHQ_BASE_PATH:-$PATH}"
@@ -92,38 +93,22 @@ planner_names() {
 # có thể bị macOS Force Quit kèm mọi tiến trình cùng nguồn khởi động: hai server cùng được tạo từ một chỗ (start.sh, một
 # lượt dispatcher) thì chết chung, kể cả khi khác socket. Tác vụ launchd riêng thì chỉ server worker chết, launchd tự mở
 # lại nó. Vì vậy không bao giờ để lệnh tmux tự tạo server (new-session khi server chưa chạy): gọi ensure_tmux_server trước.
-AHQ_TMUX_P=ahq-planner
-AHQ_TMUX_W=ahq-workers
+AHQ_TMUX_P="ahq${AHQ_NS:+-$AHQ_NS}-planner"
+AHQ_TMUX_W="ahq${AHQ_NS:+-$AHQ_NS}-workers"
+tmux_sock() { if [ "$1" = planner ]; then echo "$AHQ_TMUX_P"; else echo "$AHQ_TMUX_W"; fi; }
 tmux_p() { tmux -L "$AHQ_TMUX_P" "$@"; }
 tmux_w() { tmux -L "$AHQ_TMUX_W" "$@"; }
 # tmux_job_running planner|workers: server đó đang chạy dưới tác vụ launchd của nó
-tmux_job_running() { launchctl print "gui/$(id -u)/com.agenthq.tmux-$1" 2>/dev/null | grep -q 'state = running'; }
-# ensure_tmux_server planner|workers: server đang chạy dưới tác vụ launchd của nó. Chưa có file plist thì tạo, chưa nạp
-# thì nạp, đã nạp mà không chạy thì kickstart. Trả lỗi nếu sau vài giây server vẫn chưa nhận lệnh.
+tmux_job_running() { svc_running "tmux-$1"; }
+# ensure_tmux_server planner|workers: server đang chạy dưới tác vụ nền của nó, chưa có thì tạo. Trả lỗi nếu sau vài giây
+# server vẫn chưa nhận lệnh.
 ensure_tmux_server() {
-  local name="$1" sock="ahq-$1" label="com.agenthq.tmux-$1" u i tm
-  local plist="$HOME/Library/LaunchAgents/$label.plist"
+  local name="$1" sock i tm
+  sock=$(tmux_sock "$name")
   tmux -L "$sock" list-sessions >/dev/null 2>&1 && return 0
-  u=$(id -u)
-  if [ ! -f "$plist" ]; then
-    tm=$(command -v tmux) || return 1
-    mkdir -p "$HOME/Library/LaunchAgents"
-    cat > "$plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>$label</string>
-  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$HQ/lib/tmux-server.sh</string><string>$name</string><string>$tm</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>EnvironmentVariables</key><dict><key>LANG</key><string>en_US.UTF-8</string></dict>
-  <key>StandardOutPath</key><string>$HQ/logs/launchd-tmux-$name.log</string>
-  <key>StandardErrorPath</key><string>$HQ/logs/launchd-tmux-$name.log</string>
-</dict></plist>
-PLIST
-  fi
-  if launchctl print "gui/$u/$label" >/dev/null 2>&1; then launchctl kickstart "gui/$u/$label" >/dev/null 2>&1
-  else launchctl bootstrap "gui/$u" "$plist" 2>/dev/null; fi
+  tm=$(command -v tmux) || return 1
+  svc_install "tmux-$name" --keep -- /bin/bash "$HQ/lib/tmux-server.sh" "$name" "$tm" || return 1
+  svc_running "tmux-$name" || svc_start "tmux-$name"
   for i in $(seq 1 30); do tmux -L "$sock" list-sessions >/dev/null 2>&1 && return 0; sleep 0.2; done
   return 1
 }
@@ -139,7 +124,7 @@ ensure_workers() {
     tmux_w new-session -d -s workers -n home "echo 'Phiên worker: Ctrl+B rồi số để xem từng worker.'; while true; do sleep 3600; done" 2>/dev/null \
       || tmux_w has-session -t workers 2>/dev/null || return 1
   fi
-  tmux_w list-windows -t workers -F '#W' | grep -qx awake || tmux_w new-window -d -t workers: -n awake "caffeinate -is"
+  tmux_w list-windows -t workers -F '#W' | grep -qx awake || tmux_w new-window -d -t workers: -n awake "$AHQ_KEEP_AWAKE"
   return 0
 }
 # sync_planner_windows: phiên tmux "planner" có đúng mỗi planner một cửa sổ. Mở cửa sổ còn thiếu, đóng cửa sổ không còn
@@ -317,7 +302,7 @@ prep_node_modules() {
     return 0
   fi
   [ -L "$wt/node_modules" ] && rm -f "$wt/node_modules"
-  hash=$(shasum "$wt/$lock" | cut -d' ' -f1)
+  hash=$(sha1_of "$wt/$lock")
   stamp="$wt/node_modules/.ahq-lock"
   [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$hash" ] && return 0
   echo "Thư viện của epic khác repo chính ($lock): cài node_modules trong $wt, lần đầu sẽ lâu hơn"
@@ -473,19 +458,23 @@ claude_limited() {
 }
 # limit_reset_epoch "You've hit your 5-hour limit · resets 11:40pm (Asia/Saigon)": thời điểm reset (epoch).
 # Câu báo có thể kèm ngày ("resets Dec 12, 5am"). Không đọc được thì 30 phút nữa.
+ahq_tz() { ( [ -n "$tz" ] && export TZ="$tz"; "$@" ); }   # chạy lệnh theo múi giờ $tz của nơi gọi
 limit_reset_epoch() {
   local text="$1" now tz mon day h m ap t
   now=$(date +%s)
-  tz=$(printf '%s' "$text" | sed -nE 's/.*\(([A-Za-z_]+\/[A-Za-z_\/]+)\).*/\1/p')
+  tz=$(printf '%s' "$text" | sed -nE 's/.*\((UTC|[A-Za-z_]+\/[A-Za-z_\/]+)\).*/\1/p')
   if [[ "$text" =~ resets[[:space:]]+(([A-Z][a-z]{2})[[:space:]]+([0-9]{1,2}),?[[:space:]]+)?([0-9]{1,2})(:([0-9]{2}))?[[:space:]]*(am|pm) ]]; then
     mon="${BASH_REMATCH[2]}"; day="${BASH_REMATCH[3]}"; h=$((10#${BASH_REMATCH[4]})); m="${BASH_REMATCH[6]:-00}"; ap="${BASH_REMATCH[7]}"
     [ "$ap" = pm ] && [ "$h" -lt 12 ] && h=$((h + 12))
     [ "$ap" = am ] && [ "$h" -eq 12 ] && h=0
+    [ -n "$tz" ] || tz="$TZ"
     if [ -n "$mon" ]; then
-      t=$(TZ="${tz:-$TZ}" LC_ALL=C date -j -f "%Y %b %d %H:%M:%S" "$(date +%Y) $mon $day $h:$m:00" +%s 2>/dev/null)
-      [ -n "$t" ] && [ "$t" -lt $((now - 86400)) ] && t=$(TZ="${tz:-$TZ}" LC_ALL=C date -j -f "%Y %b %d %H:%M:%S" "$(( $(date +%Y) + 1 )) $mon $day $h:$m:00" +%s 2>/dev/null)
+      mon=$(awk -v m="$mon" 'BEGIN { printf "%02d", (index("JanFebMarAprMayJunJulAugSepOctNovDec", m) + 2) / 3 }')
+      day=$(printf '%02d' "$((10#$day))")
+      t=$(ahq_tz epoch_of "$(date +%Y)-$mon-$day $h:$m:00")
+      [ -n "$t" ] && [ "$t" -lt $((now - 86400)) ] && t=$(ahq_tz epoch_of "$(( $(date +%Y) + 1 ))-$mon-$day $h:$m:00")
     else
-      t=$(TZ="${tz:-$TZ}" date -j -f "%Y-%m-%d %H:%M:%S" "$(TZ="${tz:-$TZ}" date +%Y-%m-%d) $h:$m:00" +%s 2>/dev/null)
+      t=$(ahq_tz epoch_of "$(ahq_tz date +%Y-%m-%d) $h:$m:00")
       [ -n "$t" ] && [ "$t" -le "$now" ] && t=$((t + 86400))
     fi
   fi

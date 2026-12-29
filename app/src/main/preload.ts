@@ -15,7 +15,13 @@ function listen<A extends unknown[]>(
 
 const api: AgentHQApi = {
   getState: () => ipcRenderer.invoke("state:get"),
-  chooseHqDir: () => ipcRenderer.invoke("state:chooseHq"),
+  finishSetup: () => ipcRenderer.invoke("setup:finish"),
+  tools: () => ipcRenderer.invoke("setup:tools"),
+  chooseBoard: (choice) => ipcRenderer.invoke("setup:board", choice),
+  repoInfo: (path) => ipcRenderer.invoke("projects:info", path),
+  update: () => ipcRenderer.invoke("update:state"),
+  installUpdate: () => ipcRenderer.invoke("update:install"),
+  onUpdate: (handler) => listen("update:state", handler),
   saveConfig: (values) => ipcRenderer.invoke("config:save", values),
   saveProjects: (projects) => ipcRenderer.invoke("projects:save", projects),
   saveGroups: (groups) => ipcRenderer.invoke("groups:save", groups),

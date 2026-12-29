@@ -343,7 +343,7 @@ else
   if [ -n "$RESUME" ]; then
     SESSION_ARGS="--resume $SID"
   else
-    SID=$(uuidgen | tr 'A-Z' 'a-z')
+    SID=$(new_uuid)
     SESSION_ARGS="--session-id $SID"
   fi
   update_task "$ID" "$(kv session_id "$SID")" "$(kv branch "$BRANCH")" || say "Cảnh báo: không ghi được Session ID lên board"
@@ -356,7 +356,7 @@ else
     for s in "${SIBLINGS[@]}"; do SIB_ARGS+=("Edit(/$s/**)"); done
   fi
   claude_start_gap "$MODEL"
-  # Quyền của worker lấy từ template mỗi lần chạy, để luật mới có hiệu lực mà không cần chạy lại install.sh
+  # Quyền của worker lấy từ template mỗi lần chạy, để luật mới có hiệu lực mà không cần chạy lại setup.sh
   sed "s#__HQ__#$HQ#g" "$HQ/templates/worker-settings.json" > "$HQ/state/worker-settings.json.$$" \
     && mv "$HQ/state/worker-settings.json.$$" "$HQ/state/worker-settings.json"
   # shellcheck disable=SC2086
@@ -428,11 +428,11 @@ elif [ "$STATUS" = "In progress" ] && [ -n "$LIMIT_MSG" ]; then
   UNTIL=$(limit_reset_epoch "$LIMIT_MSG")
   [ -f "$HQ/state/claude-limit" ] && [ "$(head -n1 "$HQ/state/claude-limit")" -ge "$UNTIL" ] 2>/dev/null || {
     printf '%s\n%s\n' "$UNTIL" "$LIMIT_MSG" > "$HQ/state/claude-limit"
-    notify "⏸️ Worker Claude hết giới hạn sử dụng ($LIMIT_MSG). Tạm dừng worker Claude tới $(date -r "$UNTIL" '+%H:%M %d/%m'), task đang dở sẽ tự chạy tiếp."
+    notify "⏸️ Worker Claude hết giới hạn sử dụng ($LIMIT_MSG). Tạm dừng worker Claude tới $(date_of "$UNTIL" '+%H:%M %d/%m'), task đang dở sẽ tự chạy tiếp."
   }
   update_task "$ID" "$(kv answer "Lần chạy trước dừng vì hết giới hạn sử dụng. Làm tiếp task từ chỗ đang dở.")" "$(kv status Resume)" >/dev/null
   STATUS="Resume"
-  say "Hết giới hạn sử dụng: task về Resume, worker Claude tạm dừng tới $(date -r "$UNTIL" '+%H:%M %d/%m')"
+  say "Hết giới hạn sử dụng: task về Resume, worker Claude tạm dừng tới $(date_of "$UNTIL" '+%H:%M %d/%m')"
 elif [ "$STATUS" = "In progress" ]; then
   if [ "$SUBTYPE" = "error_max_turns" ]; then
     # Đủ số bước mỗi lần chạy (WORKER_MAX_TURNS, để worker chạy vòng vòng không đốt token mãi): tự chạy tiếp cùng phiên
