@@ -60,6 +60,7 @@ jobs:
           node scripts/test-wsl.mjs
         working-directory: app
       - run: npm run package -- ${{ matrix.args }} --publish never
+        shell: bash # PowerShell cắt đôi tham số -c.npmRebuild=false
         working-directory: app
       - name: Gói board cho server
         if: matrix.runner == 'macos-15'
