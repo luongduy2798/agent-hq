@@ -96,6 +96,10 @@ jobs:
         run: |
           cp scripts/install.sh scripts/install.ps1 scripts/install-board.sh assets/
           cd assets
+          version="${GITHUB_REF_NAME#v}"
+          # Tên file các lệnh cài sẽ tìm: lệch tên là người dùng không cài được
+          for f in mac-arm64.zip mac-x64.zip linux-x86_64.AppImage win-x64.exe; do test -s "agent-hq-$version-$f"; done
+          test -s "agent-hq-board-$version.tar.gz"
           sha256sum * > ../checksums.txt
           mv ../checksums.txt .
           cat checksums.txt
@@ -108,3 +112,9 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" assets/* --title "$GITHUB_REF_NAME" --generate-notes --latest
           fi
+
+  thu-cai:
+    needs: publish
+    uses: ./.github/workflows/thu-cai.yml
+    permissions:
+      contents: read

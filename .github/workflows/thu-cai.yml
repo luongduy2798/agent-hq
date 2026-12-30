@@ -1,0 +1,55 @@
+name: Thử lệnh cài
+
+# Chạy đúng lệnh trong README trên máy sạch, lấy bản phát hành mới nhất, rồi mở app xem có đứng được không.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  AGENT_HQ_NO_OPEN: "1"
+
+jobs:
+  mac-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Cài
+        run: curl -fsSL https://github.com/${{ github.repository }}/releases/latest/download/install.sh | sh
+      - name: Mở app
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            "/Applications/Agent HQ.app/Contents/MacOS/Agent HQ" > app.log 2>&1 &
+          else
+            command -v xvfb-run >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq xvfb; }
+            xvfb-run -a ~/.local/bin/agent-hq > app.log 2>&1 &
+          fi
+          app=$!
+          sleep 25
+          tail -n 20 app.log
+          kill -0 "$app"
+
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: powershell # bản có sẵn trong Windows, như máy người dùng
+    steps:
+      - name: Cài WSL
+        run: wsl --install -d Ubuntu-24.04 --no-launch
+      - name: Cài
+        run: irm https://github.com/${{ github.repository }}/releases/latest/download/install.ps1 | iex
+      - name: Mở app
+        run: |
+          $App = Start-Process "$env:LOCALAPPDATA\Programs\agent-hq-app\Agent HQ.exe" -PassThru
+          Start-Sleep -Seconds 25
+          if ($App.HasExited) { throw "App tự tắt, mã $($App.ExitCode)" }
+          Get-Process "Agent HQ" | Select-Object Id, MainWindowTitle

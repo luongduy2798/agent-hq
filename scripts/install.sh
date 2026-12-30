@@ -19,7 +19,7 @@ case "$MACHINE" in
 esac
 case "$OS" in
   Darwin) PLATFORM="mac"; EXTENSION="zip" ;;
-  Linux) PLATFORM="linux"; EXTENSION="AppImage"; [ "$ARCH" = x64 ] || fail "bản Linux mới chỉ có cho máy x86_64" ;;
+  Linux) PLATFORM="linux"; EXTENSION="AppImage"; [ "$ARCH" = x64 ] || fail "bản Linux mới chỉ có cho máy x86_64"; ARCH="x86_64" ;; # electron-builder đặt tên AppImage theo kiểu này
   *) fail "trên Windows dùng install.ps1" ;;
 esac
 
