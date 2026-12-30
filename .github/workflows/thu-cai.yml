@@ -39,11 +39,14 @@ jobs:
 
   windows:
     runs-on: windows-2025
+    timeout-minutes: 15
     defaults:
       run:
         shell: powershell # bản có sẵn trong Windows, như máy người dùng
     steps:
       - name: Cài WSL
+        shell: pwsh # PowerShell cũ treo ở lệnh này trên máy của GitHub
+        timeout-minutes: 5
         run: wsl --install -d Ubuntu-24.04 --no-launch
       - name: Cài
         run: irm https://github.com/${{ github.repository }}/releases/latest/download/install.ps1 | iex
