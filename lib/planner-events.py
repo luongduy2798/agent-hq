@@ -2,13 +2,12 @@
 """Báo mọi sự kiện của hệ thống vào khung chat planner, và phát hiện khi công việc đứng.
 
 Planner là người quản lý: phải biết hết việc gì vừa xảy ra và tự xử lý. Người dùng chỉ nghe planner báo khi có việc
-planner không tự quyết được. Không dùng model AI, không phụ thuộc Telegram.
+planner không tự quyết được. Không dùng model AI.
 
   planner-events.py add DỰ_ÁN "tin"   xếp một tin cần gửi ngay (dự án trống: mọi planner). lib/common.sh notify() gọi.
   planner-events.py add-quiet ...     như trên, tin chỉ để biết (notify -q).
   planner-events.py sync              (dispatcher, mỗi lượt; token board ở stdin) đọc thay đổi trên board, tìm chỗ
                                       đứng việc, rồi gõ các tin đang chờ vào ô nhập của planner thành một tin nhắn.
-  planner-events.py flush             chỉ gõ các tin đang chờ, không đọc board (tin Discord cần tới ngay).
 
 Tin nằm ở state/tell/<planner>/, mỗi tin một file, gửi được mới xóa. Dòng đầu "+": planner phải xử lý
 (kẹt, lỗi, câu hỏi, POC xong), gửi ngay; "-": mọi thứ đang chạy êm (task chạy, xong, tạo PR, đã merge, người dùng sửa
@@ -29,8 +28,11 @@ import urllib.request
 HQ = os.environ.get("HQ") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE = os.path.join(HQ, "state")
 TELL = os.path.join(STATE, "tell")
+ALERTS = os.path.join(STATE, "alerts")   # tin báo thẳng người dùng (alert_user trong lib/common.sh)
+LOGOUT = os.path.join(STATE, "claude-logout")   # có file này là Claude trên máy hết đăng nhập (lib/common.sh)
 LOGS = os.path.join(HQ, "logs")
 SOCK_P = os.environ.get("AHQ_TMUX_P", "ahq-planner")
+KEY = r"[A-Z][A-Z0-9]{0,3}-\d+"   # mã task: RED-12, task cũ T-12
 SOCK_W = os.environ.get("AHQ_TMUX_W", "ahq-workers")
 MAX_WORKERS = int(os.environ.get("MAX_WORKERS") or 3)
 
@@ -50,7 +52,7 @@ UNMERGED = 45 * 60                          # epic dev xong mà chưa lên nhán
 UNSTARTED = 10 * 60                         # Ready/Resume, còn chỗ trống mà không được chạy
 REPEAT, REPEAT_MAX = 15 * 60, 2 * 3600      # nhắc lại sau 15, 30, 60 rồi mỗi 120 phút tới khi hết kẹt
 UNDELIVERED = 10 * 60
-UNDELIVERED_AGAIN = 3 * 3600   # vẫn chưa gửi được thì nhắc lại người dùng
+UNDELIVERED_AGAIN = 3 * 3600   # vẫn chưa gửi được thì ghi log lại
 SHIP = minutes("SHIP_AFTER_MIN", 30)        # việc đã xong phải chờ việc khác cùng epic quá lâu
 LOW = 10 * 60                               # ít worker chạy trong khi còn việc đang bắt chờ nhau
 MIN_BUSY = min(3, MAX_WORKERS)
@@ -205,7 +207,7 @@ def collect(get, st, pmap):
     seen = st.setdefault("tasks", {})
     if "since" not in st:   # lần đầu: chỉ ghi mốc, không báo lại chuyện cũ
         for i, t in now_open.items():
-            seen[i] = {"u": t["updated_at"], "open": True}
+            seen[i] = {"u": t["updated_at"], "open": True, "k": t["key"]}
         st["since"] = max([t["updated_at"] for t in open_tasks] or [time.strftime("%FT%T.000Z", time.gmtime())])
         return open_tasks
     since = st["since"]
@@ -217,7 +219,7 @@ def collect(get, st, pmap):
             task = now_open.get(i) or get("tasks/" + i)
             events = get("tasks/%s/events" % i)
         except Gone:
-            add_for("", "T-%s đã bị xóa khỏi board" % i, pmap, urgent=False)
+            add_for("", "%s đã bị xóa khỏi board" % ((x or {}).get("k") or "T-" + i), pmap, urgent=False)
             seen.pop(i, None)
             continue
         if x and x.get("e") is not None:
@@ -228,7 +230,7 @@ def collect(get, st, pmap):
         line = describe(task, sorted(new, key=lambda e: e["id"]))
         if line:
             add_for(task.get("project") or "", line[0], pmap, line[1])
-        seen[i] = {"u": task["updated_at"], "open": i in now_open, "e": max([e["id"] for e in events] or [0])}
+        seen[i] = {"u": task["updated_at"], "open": i in now_open, "k": task["key"], "e": max([e["id"] for e in events] or [0])}
         st["since"] = max(st["since"], task["updated_at"])
     closed = sorted((i for i, x in seen.items() if not x.get("open")), key=int)
     for i in closed[:-2000]:
@@ -244,7 +246,7 @@ def tmux(sock, *args):
 
 def worker_windows():
     out = tmux(SOCK_W, "list-windows", "-t", "workers", "-F", "#W").stdout.decode("utf-8", "replace")
-    return {w for w in out.split("\n") if re.match(r"T-\d+$", w)}
+    return {w for w in out.split("\n") if re.match(KEY + "$", w)}
 
 
 def mtime(*paths):
@@ -261,7 +263,9 @@ def merging(now):
 
 
 def waits_user(t, by_id, depth=0):
-    """Chờ một task còn ở Backlog (đang chờ người dùng): đứng là đúng, không phải kẹt."""
+    """Đã hỏi người dùng (ahq escalate), hoặc chờ một task như vậy hay còn ở Backlog: đứng là đúng, không phải kẹt."""
+    if t["status"] == "Needs approval" and t.get("escalated"):
+        return True
     return depth < 20 and t["status"] == "Waiting" and any(
         by_id[b]["status"] == "Backlog" or waits_user(by_id[b], by_id, depth + 1)
         for b in t.get("blocked_by") or [] if b in by_id)
@@ -289,6 +293,8 @@ def problems(tasks, windows, limited, now, st):
         if status in ("Needs approval", "Failed", "Review") and age >= STUCK:
             todo = {"Needs approval": "chờ trả lời", "Failed": "bị lỗi mà chưa ai xử lý",
                     "Review": "dev xong mà chưa ghép được vào epic (ahq merge %s)" % key}[status]
+            if waits_user(t, by_id):
+                todo = "đang chờ người dùng trả lời (nhắc họ trong khung chat, kèm PushNotification)"
             out["stuck-%s-%s" % (key, status)] = "%s: %s đã %s" % (name, todo, ago(age))
         if status in ("Ready", "Resume") and age >= UNSTARTED and len(windows) < MAX_WORKERS and not limited:
             out["unstarted-" + key] = ("%s ở %s đã %s, còn chỗ trống mà không được chạy. Xem logs/agent-hq.log, rồi: ahq dispatch"
@@ -298,7 +304,7 @@ def problems(tasks, windows, limited, now, st):
                     if (b in by_id and by_id[b]["status"] == "Failed")]
             if dead:
                 out["dead-" + key] = "%s chờ %s đang Failed nên sẽ không bao giờ chạy: xử lý task đó hoặc bỏ phụ thuộc" % (
-                    name, ", ".join("T-%s" % b for b in dead))
+                    name, ", ".join(by_id[b]["key"] for b in dead))
     mine = [t for t in tasks if t["key"] in windows]
     if active and not mine and len(windows) < MAX_WORKERS and not limited and not merging(now):
         since = st.setdefault("idle_since", now)
@@ -352,7 +358,7 @@ def finished_in(project, epic):
 
     split = git("config", "branch.%s.ahqsplit" % epic).stdout.decode().split()
     r = git("log", "refs/heads/" + epic, "--no-merges", "--format=%ct %s", "--not", "refs/remotes/origin/" + base, *split)
-    rows = re.findall(r"^(\d+) (T-\d+): ", r.stdout.decode("utf-8", "replace"), re.M) if r.returncode == 0 else []
+    rows = re.findall(r"^(\d+) (%s): " % KEY, r.stdout.decode("utf-8", "replace"), re.M) if r.returncode == 0 else []
     return sorted((int(t), k) for t, k in rows)
 
 
@@ -417,6 +423,7 @@ def watch(open_tasks, st, pmap, now=None, windows=None, limited=None):
                 limited = int(f.readline()) > now
         except (OSError, ValueError):
             limited = False
+        limited = limited or os.path.exists(LOGOUT)
     for planner in sorted(set(pmap.values())):
         w = st.setdefault("watch", {}).setdefault(planner, {})
         projects = [p for p, n in pmap.items() if n == planner]
@@ -467,7 +474,7 @@ def compose(items):
     urgent = [t[1:] for t in items if t.startswith("+")]
     quiet, seen = [], set()
     for t in reversed([t[1:] for t in items if not t.startswith("+")]):
-        key = re.match(r"(?:\[[^\]]*\] )?(T-\d+) ", t) or re.search(r"(\bepic/[\w.-]*\w)", t)
+        key = re.match(r"(?:\[[^\]]*\] )?(%s) " % KEY, t) or re.search(r"(\bepic/[\w.-]*\w)", t)
         if key and key.group(1) in seen:
             continue
         seen.add(key.group(1) if key else t)
@@ -499,9 +506,21 @@ def deliver(planner, lines):
     return True
 
 
-def flush(st, now=None, alert=True):
+def unalert(planner):
+    try:
+        os.remove(os.path.join(ALERTS, "planner-" + planner))
+    except OSError:
+        pass
+
+
+def flush(st, now=None):
     now = now or time.time()
     late = st.setdefault("late", {})
+    if os.path.exists(LOGOUT):
+        return   # Claude hết đăng nhập: planner không trả lời được, giữ tin lại tới khi đăng nhập xong (người dùng đã được báo)
+    for f in os.listdir(ALERTS) if os.path.isdir(ALERTS) else []:
+        if f.startswith("planner-") and not os.path.isdir(os.path.join(TELL, f[len("planner-"):])):
+            unalert(f[len("planner-"):])   # planner đã bị xóa
     for planner in sorted(os.listdir(TELL)) if os.path.isdir(TELL) else []:
         d = os.path.join(TELL, planner)
         if planner.startswith(".") or not os.path.isdir(d):
@@ -515,6 +534,7 @@ def flush(st, now=None, alert=True):
             with open(p, encoding="utf-8") as h:
                 items.append((p, h.read()))
         if not any(t.startswith("+") for _, t in items):
+            unalert(planner)
             continue
         current = read_input(planner)
         if current and current.startswith(HEAD[:20]):
@@ -525,14 +545,17 @@ def flush(st, now=None, alert=True):
             current = read_input(planner)
         if current != "":
             oldest = min(os.path.getmtime(p) for p, t in items if t.startswith("+"))
-            if alert and now - oldest >= UNDELIVERED and now - late.get(planner, 0) >= UNDELIVERED_AGAIN:
+            if now - oldest >= UNDELIVERED and now - late.get(planner, 0) >= UNDELIVERED_AGAIN:
                 late[planner] = now
                 why = ("ô nhập đang có chữ gõ dở" if current else "cửa sổ chưa mở hoặc đang đứng ở một hộp thoại")
                 log("planner-%s không nhận được tin đã %s: %s" % (planner, ago(now - oldest), why))
-                # In ra để dispatcher báo người dùng: quản lý không làm việc thì chỉ còn người dùng xử lý được
-                print("planner-%s không nhận được tin của hệ thống đã %s: %s" % (planner, ago(now - oldest), why))
+                # Quản lý không làm việc thì chỉ còn người dùng xử lý được
+                os.makedirs(ALERTS, exist_ok=True)
+                with open(os.path.join(ALERTS, "planner-" + planner), "w", encoding="utf-8") as h:
+                    h.write("planner-%s không nhận được tin của hệ thống: %s. Mở planner đó để xem.\n" % (planner, why))
             continue
         late.pop(planner, None)
+        unalert(planner)
         lines = compose([t for _, t in items])
         if deliver(planner, lines):
             for p, _ in items:
@@ -544,14 +567,12 @@ def main():
     pmap = planner_map()
     if sys.argv[1:2] in (["add"], ["add-quiet"]) and len(sys.argv) == 4:
         return add_for(sys.argv[2], sys.argv[3], pmap, sys.argv[1] == "add")
-    if sys.argv[1:] not in (["sync"], ["flush"]):
+    if sys.argv[1:] != ["sync"]:
         sys.exit(__doc__)
-    only_flush = sys.argv[1] == "flush"
     os.makedirs(TELL, exist_ok=True)
     lock = open(os.path.join(TELL, ".lock"), "w")
     try:
-        # flush phải chờ: lượt khác đang gửi có thể đã đọc hàng tin trước khi tin mới được xếp vào
-        fcntl.flock(lock, fcntl.LOCK_EX | (0 if only_flush else fcntl.LOCK_NB))
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return   # lượt khác đang gửi
     path = os.path.join(TELL, ".seen.json")
@@ -560,12 +581,11 @@ def main():
             st = json.load(f)
     except (OSError, ValueError):
         st = {}
-    if not only_flush:
-        try:
-            watch(collect(board(sys.stdin.readline().strip()), st, pmap), st, pmap)
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
-            log("planner-events: không đọc được board: %s" % flat(e, 200))
-    flush(st, alert=not only_flush)   # planner không nhận được tin thì chỉ lượt sync báo người dùng
+    try:
+        watch(collect(board(sys.stdin.readline().strip()), st, pmap), st, pmap)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+        log("planner-events: không đọc được board: %s" % flat(e, 200))
+    flush(st)
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(st, f)
     os.replace(path + ".tmp", path)

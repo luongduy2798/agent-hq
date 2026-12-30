@@ -19,6 +19,7 @@ import {
 } from "./security";
 import { dispatcherState, recordDispatcherRun } from "./dispatcher";
 import { listGroups, setGroups } from "./groups";
+import { listPrefixes, parseId, setPrefix } from "./keys";
 import { machineModels, setMachineModels } from "./models";
 import {
   addProjects,
@@ -28,7 +29,6 @@ import {
   getTask,
   listProjects,
   listTasks,
-  parseId,
   recordRun,
   STATUSES,
   taskEvents,
@@ -137,6 +137,13 @@ async function route(
     if (actor === "web") throw new AppError("forbidden", 403);
     return json(setGroups(env, await jsonBody(request)));
   }
+  if (path === "/api/prefixes" && method === "GET") return json(listPrefixes(env, url.searchParams.get("for")));
+  const planner = path.match(/^\/api\/prefixes\/([^/]+)$/);
+  if (planner && method === "PUT") {
+    // Đổi trong app hoặc bằng ahq prefix (token); web chỉ đọc
+    if (actor === "web") throw new AppError("forbidden", 403);
+    return json(setPrefix(env, decodeURIComponent(planner[1]), (await jsonBody(request)).prefix));
+  }
   if (path === "/api/projects" && method === "GET")
     return json(listProjects(env));
   if (path === "/api/projects" && method === "PUT")
@@ -159,7 +166,7 @@ async function route(
     return json(createTask(env, await jsonBody(request), actor), 201);
   const task = path.match(/^\/api\/tasks\/([^/]+)(?:\/(run|events))?$/);
   if (task) {
-    const id = parseId(decodeURIComponent(task[1]));
+    const id = parseId(env, decodeURIComponent(task[1]));
     if (!task[2] && method === "GET") return json(getTask(env, id));
     if (!task[2] && method === "PATCH")
       return json(updateTask(env, id, await jsonBody(request), actor));

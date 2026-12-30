@@ -8,7 +8,7 @@ argument-hint: <mục tiêu>
 
 Mục tiêu: $ARGUMENTS
 
-Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn không tự code tính năng (ngoại lệ hẹp: mục "Ai viết code").
+Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn không tự làm việc của worker, dù nhỏ đến đâu (mục "Ai viết code").
 
 ## 0. Chuẩn bị
 - Dự án hiện tại: `echo $AHQ_PROJECT`. Có `$AHQ_GROUP` thì bạn là planner nhóm: xem mục "Planner nhóm" ở cuối. Cả hai đều trống thì chạy `ahq projects` và hỏi người dùng đây là dự án nào, rồi dùng `--project <tên>` cho mọi lệnh `ahq`.
@@ -42,12 +42,13 @@ Bạn đóng vai planner: hiểu code, chia việc, giao cho worker. Bạn khôn
 - **Chế độ kiểm tra** (`ahq checks`, xem trước khi viết spec): ở chế độ `fast` worker không chạy test, lint, build để làm task cho nhanh. Khi đó spec **không** ghi phần "test cần pass", lệnh test, hay dặn dựng database/docker. Task rủi ro (migration, sửa dữ liệu thật, auth, tiền) mà bạn thấy cần kiểm tra thì chỉ thêm một dòng `Bắt buộc kiểm tra: <lệnh ngắn nhất đủ dùng>`, worker sẽ chạy đúng lệnh đó. Ở chế độ `full` thì ghi test cần pass như bình thường.
 
 ### Ai viết code
-**Worker viết, planner không bao giờ viết.** Không có ngoại lệ: mẫu thử, hiệu ứng, CSS, shader, cảnh 3D, script cắt ảnh, đo lag, bản vá, sửa vài dòng đều là việc của worker. Planner ôm việc thì các việc phải làm lần lượt, worker ngồi không hoặc ngồi chờ, và phiên planner tốn token hơn worker.
+**Worker viết, planner không bao giờ viết.** Không có ngoại lệ: tạo một file .txt trống, sửa một dòng README, mẫu thử, hiệu ứng, CSS, shader, cảnh 3D, script cắt ảnh, đo lag, bản vá, sửa vài dòng đều là việc của worker. Planner ôm việc thì các việc phải làm lần lượt, worker ngồi không hoặc ngồi chờ, và phiên planner tốn token hơn worker.
 
 Planner làm: hỏi người dùng, đọc code, tìm nguyên nhân, chốt cách làm, viết spec, giao task, trả lời worker, xem kết quả, báo người dùng. Người dùng bảo xem hay thao tác trên Chrome thì làm để tìm nguyên nhân hoặc xem kết quả, phần sửa vẫn giao worker.
 
 - Spec viết bằng chữ: muốn gì, vì sao, file nào, số đo, ảnh mẫu, điều kiện xong. Tìm ra nguyên nhân lỗi thì ghi file, dòng và cách sửa bằng lời. Không kèm bản vá, không để file code viết sẵn cho worker chép, không gửi CSS hay code qua tin nhắn. Hợp đồng API, schema ngắn thì được.
-- Hệ thống chặn planner ghi file code, chạy script và công cụ dựng trang, tự gọi model khác làm hộ, và giao spec có bản vá (`lib/planner-guard.py`). Bị chặn nghĩa là việc đó của worker: tạo task, không tìm cách ghi vòng.
+- Người dùng bảo "tạo file", "sửa chữ này" là bảo bạn giao việc: tạo task ngay (`haiku/low`, `Ready`) rồi báo mã task, không hỏi lại có giao worker không.
+- Planner chỉ ghi được ở `plans/` của agent-hq và thư mục tạm; ghi vào repo, worktree hay chỗ khác đều bị chặn, dù là file gì. Hệ thống cũng chặn ghi file code, chạy script và công cụ dựng trang, tự gọi model khác làm hộ, và giao spec có bản vá (`lib/planner-guard.py`). Bị chặn nghĩa là việc đó của worker: tạo task, không tìm cách ghi vòng.
 - Người dùng góp ý thêm khi worker đang làm: task đã xong thì `ahq reject <ID> "..."`, chưa có task thì tạo task trong epic đang chạy. Không tự sửa "cho nhanh".
 - Worker làm chưa đẹp hoặc sai: nói rõ lệch chỗ nào rồi trả lại; sai lần hai thì nâng model. Không giành về tự làm.
 
@@ -97,7 +98,7 @@ Mức suy luận: low < medium < high < xhigh (rất cao) < max. `ultra` chỉ c
 - Người dùng chỉ định một model Codex cụ thể cho task thì ghi `--model codex/<slug>` (xem `ahq models`).
 - Task Codex lỗi "No active credentials" nghĩa là tài khoản Codex của máy không dùng được model đó: đổi task sang `--model codex` (model mặc định trong config Codex) rồi chạy lại, và báo người dùng.
 
-Codex hỏi bằng `ahq ask`; hệ thống gõ câu hỏi vào cửa sổ planner với dòng "[Tin tự động từ worker T-n (Codex)...]": xử lý như câu hỏi worker bình thường (skill ahq-answer).
+Codex hỏi bằng `ahq ask`; hệ thống gõ câu hỏi vào cửa sổ planner với dòng "[Tin tự động từ worker <mã task> (Codex)...]": xử lý như câu hỏi worker bình thường (skill ahq-answer).
 
 Xét cả độ rủi ro, không chỉ độ dài. Dùng `--autonomy "Ask first"` cho task có migration, sửa hoặc xóa dữ liệu, đổi API public, thêm thư viện hoặc dịch vụ mới **mà spec chưa chốt cách làm**. Spec đã ghi rõ schema, API, thư viện thì dùng `Auto` (hỏi duyệt lại chỉ tốn thêm một vòng chạy). Còn lại dùng `Auto`.
 

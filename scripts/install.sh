@@ -26,8 +26,9 @@ esac
 BASE="${AGENT_HQ_BASE_URL:-https://github.com/$REPOSITORY/releases}"
 if [ -z "$VERSION" ]; then
   # Trang latest chuyển hướng tới .../tag/v<phiên bản>: không cần gọi API GitHub (API giới hạn 60 lượt mỗi giờ)
-  VERSION="$(curl -fsSLI --retry 3 --connect-timeout 15 --max-time 60 -o /dev/null -w '%{url_effective}' "$BASE/latest" | sed -n 's#.*/tag/v\{0,1\}##p')" \
+  LATEST="$(curl -fsSLI --retry 3 --connect-timeout 15 --max-time 60 -o /dev/null -w '%{url_effective}' "$BASE/latest")" \
     || fail "không hỏi được bản mới nhất, kiểm tra mạng"
+  VERSION="$(printf '%s' "$LATEST" | sed -n 's#.*/tag/v\{0,1\}##p')"
 fi
 VERSION="${VERSION#v}"
 [ -n "$VERSION" ] || fail "chưa có bản phát hành nào"
@@ -45,14 +46,14 @@ if [ "$OS" = Darwin ]; then ACTUAL="$(shasum -a 256 "$TEMP_DIR/$ASSET" | awk '{p
 [ -n "$EXPECTED" ] || fail "checksums.txt không có $ASSET"
 [ "$ACTUAL" = "$EXPECTED" ] || fail "file tải về không khớp mã SHA-256, bản đang dùng vẫn giữ nguyên"
 
-# Đóng app đang mở (nếu có) và chờ nó thoát hẳn. Planner, worker chạy riêng nên không dừng.
+# quit_app APP [CHỜ_THÊM]: đóng app đang mở (nếu có) và chờ nó thoát hẳn. Planner, worker chạy riêng nên không dừng.
 quit_app() {
-  PIDS="$(pgrep -f "$1" || true)"
+  PIDS="$(pgrep -u "$(id -u)" -f "$1" || true)"
   [ -n "$PIDS" ] || return 0
   echo "Đóng Agent HQ đang mở"
   # shellcheck disable=SC2086
   kill $PIDS 2>/dev/null || true
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do pgrep -f "$1" >/dev/null 2>&1 || return 0; sleep 1; done
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do pgrep -u "$(id -u)" -f "${2:-$1}" >/dev/null 2>&1 || return 0; sleep 1; done
   fail "Agent HQ chưa thoát, hãy tự thoát app rồi chạy lại lệnh cài"
 }
 
@@ -80,20 +81,21 @@ fi
 LIB_DIR="${AGENT_HQ_LIB_DIR:-$HOME/.local/lib/agent-hq}"
 BIN_DIR="${AGENT_HQ_BIN_DIR:-$HOME/.local/bin}"
 SHARE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
-# Đường dẫn cố định, không kèm phiên bản: board trên máy chạy bằng chính file này
 TARGET="$LIB_DIR/agent-hq.AppImage"
 chmod 0755 "$TEMP_DIR/$ASSET"
 mkdir "$TEMP_DIR/image"
 (cd "$TEMP_DIR/image" && "$TEMP_DIR/$ASSET" --appimage-extract >/dev/null) || fail "gói cài bị hỏng"
 ICON="$TEMP_DIR/image/squashfs-root/.DirIcon"
 mkdir -p "$LIB_DIR" "$BIN_DIR" "$SHARE_DIR/applications" "$SHARE_DIR/icons/hicolor/512x512/apps"
-quit_app "$TARGET\$"
+# App chạy từ thư mục tạm của AppImage. Chờ cả file AppImage thoát, vì nó dọn thư mục tạm sau khi app đóng
+APP_RE='/agent-hq-app( --no-sandbox)?$'
+quit_app "$APP_RE" "$APP_RE|^$TARGET"
 install -m 0755 "$TEMP_DIR/$ASSET" "$TARGET.next"
 mv -f "$TARGET.next" "$TARGET"
 cat > "$BIN_DIR/agent-hq" <<EOF
 #!/bin/sh
-# Máy không có FUSE vẫn chạy được AppImage
-export APPIMAGE_EXTRACT_AND_RUN="\${APPIMAGE_EXTRACT_AND_RUN:-1}"
+# Máy không có FUSE: bung ra thư mục tạm rồi chạy
+if [ ! -r /dev/fuse ] || ! { command -v fusermount3 || command -v fusermount; } >/dev/null 2>&1; then export APPIMAGE_EXTRACT_AND_RUN=1; fi
 exec "$TARGET" "\$@"
 EOF
 chmod 0755 "$BIN_DIR/agent-hq"

@@ -1,3 +1,4 @@
+import { nextKey, parseId, taskKey } from "./keys";
 import { AppError, type Env, all, exec, get, now, transaction } from "./types";
 
 export const STATUSES = [
@@ -24,6 +25,8 @@ const AUTONOMY = ["Auto", "Ask first"];
 
 export interface TaskRow {
   id: number;
+  /** Mã ngắn (RED-1); trống ở task có trước khi có mã ngắn. */
+  key: string | null;
   project: string;
   name: string;
   status: Status;
@@ -53,6 +56,7 @@ export interface Task extends Omit<TaskRow, "escalated"> {
   key: string;
   escalated: boolean;
   blocked_by: number[];
+  blocked_by_keys: string[];
   deps_done: boolean;
 }
 export interface TaskEvent {
@@ -62,15 +66,6 @@ export interface TaskEvent {
   actor: string;
   kind: string;
   detail: string;
-}
-
-/** Accepts 42, "42", "T-42" or "t-42". */
-export function parseId(value: unknown) {
-  const match = String(value ?? "")
-    .trim()
-    .match(/^(?:t-)?(\d{1,12})$/i);
-  if (!match) throw new AppError("invalid_task_id");
-  return Number(match[1]);
 }
 
 // Text fields a client may set, with their maximum length.
@@ -137,7 +132,7 @@ function checkPlanner(values: Record<string, string | number>, current?: TaskRow
     throw new AppError("planner_task");
   values.effort = "";
 }
-function blockedBy(value: unknown) {
+function blockedBy(env: Env, value: unknown) {
   if (value === undefined) return undefined;
   const list =
     typeof value === "string"
@@ -145,14 +140,14 @@ function blockedBy(value: unknown) {
       : value;
   if (!Array.isArray(list) || list.length > 50)
     throw new AppError("invalid_blocked_by");
-  return [...new Set(list.map(parseId))];
+  return [...new Set(list.map((item) => parseId(env, item)))];
 }
 
 function decorate(env: Env, list: TaskRow[]): Task[] {
   if (!list.length) return [];
-  const deps = all<{ task_id: number; blocked_by_id: number; status: string }>(
+  const deps = all<{ task_id: number; blocked_by_id: number; id: number; key: string | null; status: string }>(
     env,
-    `SELECT d.task_id, d.blocked_by_id, t.status FROM task_deps d JOIN tasks t ON t.id=d.blocked_by_id
+    `SELECT d.task_id, d.blocked_by_id, t.id, t.key, t.status FROM task_deps d JOIN tasks t ON t.id=d.blocked_by_id
      WHERE d.task_id IN (${list.map(() => "?").join(",")}) ORDER BY d.blocked_by_id`,
     ...list.map((task) => task.id),
   );
@@ -160,9 +155,10 @@ function decorate(env: Env, list: TaskRow[]): Task[] {
     const mine = deps.filter((dep) => dep.task_id === row.id);
     return {
       ...row,
-      key: `T-${row.id}`,
+      key: taskKey(row),
       escalated: !!row.escalated,
       blocked_by: mine.map((dep) => dep.blocked_by_id),
+      blocked_by_keys: mine.map(taskKey),
       deps_done: mine.every((dep) => dep.status === "Done"),
     };
   });
@@ -248,7 +244,7 @@ export function createTask(
 ) {
   const values = columns(body);
   if (!values.name) throw new AppError("invalid_name");
-  const deps = blockedBy(body.blocked_by) || [];
+  const deps = blockedBy(env, body.blocked_by) || [];
   if (!values.status)
     values.status = deps.length ? "Waiting" : "Backlog";
   checkPlanner(values);
@@ -258,15 +254,17 @@ export function createTask(
     // Blockers must exist before the insert, or a not-yet-used id would match the new task.
     for (const dep of deps) row(env, dep);
     const names = Object.keys(values);
+    if (values.project) ensureProject(env, String(values.project));
+    const key = nextKey(env, String(values.project ?? ""));
     const { lastId } = exec(
       env,
-      `INSERT INTO tasks (${names.join(",")},source_url,created_at,updated_at) VALUES (${names.map(() => "?").join(",")},?,?,?)`,
+      `INSERT INTO tasks (${names.join(",")},key,source_url,created_at,updated_at) VALUES (${names.map(() => "?").join(",")},?,?,?,?)`,
       ...names.map((name) => values[name]),
+      key,
       sourceUrl ?? null,
       at,
       at,
     );
-    if (values.project) ensureProject(env, String(values.project));
     if (deps.length) setDeps(env, lastId, deps);
     event(env, lastId, actor, "created", String(values.status));
     return getTask(env, lastId);
@@ -280,7 +278,7 @@ export function updateTask(
   actor: string,
 ) {
   const values = columns(body);
-  const deps = blockedBy(body.blocked_by);
+  const deps = blockedBy(env, body.blocked_by);
   const expect =
     body.expect_status === undefined
       ? undefined
@@ -413,11 +411,11 @@ export function deleteProject(env: Env, name: string, tasks: unknown) {
   if (!/^[\w.-]{1,100}$/.test(name)) throw new AppError("invalid_project");
   const mode = oneOf(tasks, "tasks", ["delete", "cancel"] as const);
   return transaction(env, () => {
-    const busy = all<{ key: string }>(
+    const busy = all<{ id: number; key: string | null }>(
       env,
-      "SELECT 'T-' || id AS key FROM tasks WHERE project=? AND status IN ('In progress','Review') ORDER BY id",
+      "SELECT id, key FROM tasks WHERE project=? AND status IN ('In progress','Review') ORDER BY id",
       name,
-    ).map((t) => t.key);
+    ).map(taskKey);
     if (busy.length) throw new AppError(`project_busy: ${busy.join(", ")}`, 409);
     let deleted = 0;
     let cancelled = 0;
@@ -437,6 +435,7 @@ export function deleteProject(env: Env, name: string, tasks: unknown) {
       cancelled = open.length;
     }
     exec(env, "DELETE FROM projects WHERE name=?", name);
+    exec(env, "DELETE FROM prefixes WHERE owner=? AND next=1", name);
     return { project: name, deleted, cancelled, projects: listProjects(env) };
   });
 }

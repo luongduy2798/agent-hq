@@ -20,6 +20,6 @@ sync_planner_windows --create >/dev/null
 ensure_workers || echo "Không mở được phiên workers (đang chạy start.sh từ trong tmux?)"
 
 kick 1
-echo "Đã chạy. Dispatcher sẽ giao task Ready ngay."
+echo "Đã chạy. Task Ready sẽ được chạy ngay."
 echo "Planner: tmux -L $AHQ_TMUX_P attach -t planner (mỗi dự án hoặc nhóm dự án một cửa sổ, Ctrl+B rồi số để chuyển)"
 echo "Worker:  tmux -L $AHQ_TMUX_W attach -t workers"

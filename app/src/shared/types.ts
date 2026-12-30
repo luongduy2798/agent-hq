@@ -7,6 +7,9 @@ export interface Project {
   test: string;
 }
 
+/** Mã task: tiền tố của planner và số (RED-12); task cũ là T-12. */
+export const TASK_KEY = /^[A-Z][A-Z0-9]{0,3}-\d+$/;
+
 /** Nhóm dự án (groups.conf): nhiều repo dùng chung một planner; mỗi dự án vẫn có task, epic, PR riêng. */
 export interface Group {
   name: string;
@@ -144,11 +147,8 @@ export const CONFIG_FIELDS: readonly {
     ],
     unset: "Chưa đặt (mặc định: Bật)",
   },
-  { key: "DISPATCH_INTERVAL", label: "Chu kỳ dispatcher (giây)", secret: false },
-  { key: "ESCALATE_AFTER_MIN", label: "Báo câu hỏi chờ quá (phút)", secret: false },
-  { key: "TELEGRAM_BOT_TOKEN", label: "Telegram bot token", secret: true },
-  { key: "TELEGRAM_CHAT_ID", label: "Telegram chat id", secret: false },
-  { key: "DISCORD_BOT_TOKEN", label: "Mã bot Discord", secret: true, own: true },
+  { key: "DISPATCH_INTERVAL", label: "Bao lâu xem task mới một lần (giây)", secret: false },
+  { key: "ESCALATE_AFTER_MIN", label: "Nhắc lại planner khi việc chờ quá (phút)", secret: false },
 ] as const;
 export type ConfigKey = string;
 
@@ -171,6 +171,8 @@ export interface AppState {
   setupDone: boolean;
   /** local: board chạy trên máy này; server: board ở nơi khác; none: chưa chọn. */
   board: "local" | "server" | "none";
+  /** Địa chỉ các board trên server đã nối, dùng lại được mà không phải nhập mã. */
+  savedBoards: string[];
   platform: string;
   configExists: boolean;
   /** Plain values for normal keys; "" or "•••" (set) for secrets. */
@@ -179,46 +181,10 @@ export interface AppState {
   groups: Group[];
 }
 
-/** Planner nào ứng với kênh Discord nào (discord.conf: planner|server|kênh|tên kênh). */
-export interface DiscordLink {
-  planner: string;
-  guildId: string;
-  channelId: string;
-  name: string;
-}
-export interface DiscordChannel {
-  id: string;
-  name: string;
-  guildId: string;
-  guild: string;
-  /** Quyền bot còn thiếu ở kênh này. */
-  missing: string[];
-}
-export interface DiscordState {
-  phase: "off" | "paused" | "connecting" | "online" | "error";
-  error?: string;
-  /** Đã nối nhưng lần xử lý tin gần nhất gặp lỗi. */
-  warning?: string;
-  /** Bot chưa được bật quyền đọc nội dung tin hoặc xem thành viên: bật được ngay từ app. */
-  needIntent: boolean;
-  hasToken: boolean;
-  bot?: { id: string; name: string };
-  owner?: string;
-  inviteUrl?: string;
-  guilds: number;
-  channels: DiscordChannel[];
-  links: DiscordLink[];
-  planners: string[];
-}
-export type DiscordAction =
-  | { kind: "token"; token: string }
-  | { kind: "pause"; on: boolean }
-  | { kind: "intents" }
-  | { kind: "retry" }
-  | { kind: "link"; planner: string; channelId: string | null };
-
 export interface ServiceStatus {
   name: string;
+  /** Phần này làm gì, cho người mới dùng. */
+  about?: string;
   ok: boolean;
   detail: string;
 }
@@ -239,6 +205,10 @@ export interface BoardSummary {
   running: number;
   review: number;
   usage?: ClaudeUsage;
+  /** Claude trên máy hết đăng nhập, hệ thống đang dừng chờ (state/claude-logout). */
+  loggedOut?: boolean;
+  /** Việc cần người dùng mà planner không tự báo được (state/alerts, alert_user trong lib/common.sh). */
+  alerts?: { key: string; text: string }[];
   /** Dung lượng trống của ổ chứa agent-hq: low khi dưới 2 GB (test, build, worker không chạy được), warn khi dưới 5 GB */
   disk?: { freeMb: number; low: boolean; warn: boolean };
 }
@@ -277,7 +247,7 @@ export interface WorkerLog {
 export interface EpicInfo {
   project: string;
   epic: string;
-  tasks: { key: string; name: string; status: string; model: string; effort: string }[];
+  tasks: { id: number; key: string; name: string; status: string; model: string; effort: string }[];
   total: number;
   done: number;
   open: number;
@@ -364,6 +334,19 @@ export interface ToolStatus {
   name: string;
   ok: boolean;
   detail: string;
+  /** Hạn đăng nhập chậm nhất (ISO), chỉ tài khoản Claude có. */
+  expiresAt?: string;
+}
+/** Đăng nhập sắp hết hạn thì trả về câu nói còn bao lâu; còn lâu hoặc không rõ thì undefined. Hạn Claude Code đưa ra là hạn chậm
+ *  nhất, đăng nhập có thể hết sớm hơn tới 3 ngày (`claude auth status --text`: "any day now, by ..."), nên đếm tới mốc sớm. */
+export function loginLeft(expiresAt?: string, now = Date.now()): string | undefined {
+  const last = Date.parse(expiresAt ?? "");
+  const hours = (last - now) / 3600000 - 72;
+  if (!(hours < 5 * 24)) return undefined;
+  if (hours > 24) return `còn ${Math.ceil(hours / 24)} ngày`;
+  if (hours > 1) return `còn ${Math.ceil(hours)} giờ`;
+  const day = new Date(last);
+  return `có thể hết bất cứ lúc nào, chậm nhất ${day.getDate()}/${day.getMonth() + 1}`;
 }
 export interface RepoInfo {
   path: string;
@@ -372,7 +355,11 @@ export interface RepoInfo {
   /** Vì sao chưa dùng được repo này (không phải git, chưa có origin...). */
   problem?: string;
 }
-export type BoardChoice = { kind: "local" } | { kind: "code"; code: string } | { kind: "manual"; url: string; token: string };
+export type BoardChoice =
+  | { kind: "local" }
+  | { kind: "saved"; url: string }
+  | { kind: "code"; code: string }
+  | { kind: "manual"; url: string; token: string };
 export interface UpdateState {
   current: string;
   /** Có bản mới hơn bản đang chạy. */
@@ -395,6 +382,8 @@ export interface AgentHQApi {
   tools(): Promise<ToolStatus[]>;
   /** Bật board trên máy này, hoặc nối board trên server bằng mã kết nối. */
   chooseBoard(choice: BoardChoice): Promise<AppState>;
+  /** Xóa mã đã lưu của một board trên server (không phải board đang dùng). */
+  forgetBoard(url: string): Promise<AppState>;
   repoInfo(path: string): Promise<RepoInfo>;
   update(): Promise<UpdateState>;
   installUpdate(): Promise<UpdateState>;
@@ -403,6 +392,9 @@ export interface AgentHQApi {
   saveProjects(projects: Project[]): Promise<AppState>;
   /** Ghi groups.conf rồi mở/đóng cửa sổ planner cho khớp (ahq planners). */
   saveGroups(groups: Group[]): Promise<AppState>;
+  /** Tiền tố mã task của từng planner, kèm gợi ý cho planner sắp thêm. null: board bản cũ chưa có, hoặc chưa nối được. */
+  prefixes(extra?: string): Promise<Record<string, string> | null>;
+  setPrefix(planner: string, prefix: string): Promise<void>;
   pickRepo(): Promise<string | null>;
   /** Remove a saved project everywhere (board, planner, worktrees, state); the repo itself is untouched. */
   removeProject(name: string, deleteTasks: boolean): Promise<{ output: string; state: AppState }>;
@@ -419,9 +411,6 @@ export interface AgentHQApi {
   models(): Promise<MachineModels>;
   epicDiff(project: string, epic: string): Promise<EpicDiff>;
   epicAction(project: string, epic: string, action: EpicAction): Promise<ActionResult>;
-  discord(): Promise<DiscordState>;
-  discordAction(action: DiscordAction): Promise<DiscordState>;
-  onDiscord(handler: (state: DiscordState) => void): () => void;
   boardBounds(bounds: Bounds | null): void;
   boardReload(): void;
   boardOpenExternal(): void;

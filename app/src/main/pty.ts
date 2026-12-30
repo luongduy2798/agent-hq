@@ -3,6 +3,7 @@ import * as pty from "node-pty";
 import { join } from "node:path";
 import type { PtyTarget, SetupTask } from "../shared/types";
 import { childEnv, hqDir, run, tmuxArgs } from "./hq";
+import { command } from "./wsl";
 
 const SETUP_TASKS = ["install", "login-claude", "login-github"] as const satisfies readonly SetupTask[];
 const terminals = new Map<string, pty.IPty>();
@@ -62,12 +63,13 @@ export async function openTerminal(
 
 function attach(sender: WebContents, file: string, args: string[], cols: number, rows: number) {
   const id = `pty-${++counter}`;
-  const term = pty.spawn(file, args, {
+  const cmd = command(file, args, hqDir(), childEnv());
+  const term = pty.spawn(cmd.file, cmd.args, {
     name: "xterm-256color",
     cols: Math.max(cols, 20),
     rows: Math.max(rows, 5),
-    cwd: hqDir(),
-    env: childEnv() as Record<string, string>,
+    cwd: cmd.cwd,
+    env: cmd.env as Record<string, string>,
   });
   terminals.set(id, term);
   term.onData((data) => {

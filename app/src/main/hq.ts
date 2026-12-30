@@ -4,23 +4,22 @@ import {
   existsSync,
   readFileSync,
   readdirSync,
-  renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, userInfo } from "node:os";
-import { join } from "node:path";
+import { userInfo } from "node:os";
+import { join, sep } from "node:path";
 import {
   type Action,
   type ActionResult,
   type AppState,
   CONFIG_FIELDS,
-  type DiscordLink,
   type DispatcherInfo,
   type EpicDiff,
   type EpicInfo,
   type Group,
   groupErrors,
+  TASK_KEY,
   type Project,
   type RepoInfo,
   type SystemStatus,
@@ -28,7 +27,8 @@ import {
 } from "../shared/types";
 import { type MachineModels, NO_MODELS } from "../shared/models";
 import { findHq, isHq } from "./engine";
-import { localBoardEnv } from "./local-board";
+import { localBoardEnv, savedBoards } from "./local-board";
+import { command, forApp, forShell, homeDir, isWindows, onlyOwner } from "./wsl";
 
 // ---------- App settings ----------
 const settingsFile = () => join(app.getPath("userData"), "settings.json");
@@ -45,12 +45,19 @@ export function markSetupDone() {
 let dirCache = "";
 /** Thư mục agent-hq: người dùng không phải chọn, xem findHq. */
 export function hqDir(): string {
-  return (dirCache ||= findHq(readSettings().hqDir));
+  return (dirCache ||= findHq(readSettings().hqDir, forApp(homeDir())));
 }
 /** Phần chạy kèm trong app (chỉ có ở bản đóng gói, hoặc sau npm run engine). */
 export const engineDir = () => (app.isPackaged ? join(process.resourcesPath, "engine") : join(app.getAppPath(), "engine"));
-/** Chạy app như Node cho board trên máy. AppImage: file thật, không phải bản gắn tạm lúc app mở. */
-export const nodeProgram = () => process.env.APPIMAGE || process.execPath;
+/** Chương trình chạy board trên máy. macOS: chính app, chạy như Node. Linux và WSL: Node riêng (AppImage bung ra thư mục tạm
+ *  mỗi lần mở, còn app Windows thì không chạy trong WSL được), chưa có thì tải về. */
+export async function nodeProgram() {
+  if (process.platform === "darwin") return process.execPath;
+  const result = await run("/bin/bash", [join(hqDir(), "lib/board-local.sh"), "node"], { timeout: 600000 });
+  const file = result.stdout.split("\n").pop() ?? "";
+  if (result.code !== 0 || !file.startsWith("/")) throw new Error(result.output || "Không tải được Node để chạy board");
+  return file;
+}
 
 // ---------- Environment for child processes ----------
 /** Apps opened from Finder get a bare PATH; add Homebrew, ~/.local/bin and agent-hq/bin. */
@@ -66,40 +73,49 @@ export function childEnv(): NodeJS.ProcessEnv {
     /* setup.sh chưa chạy lần nào */
   }
   const parts = [
-    join(hq, "bin"),
+    forShell(join(hq, "bin")),
     ...installPath.split(":"),
     "/opt/homebrew/bin",
     "/usr/local/bin",
     "/home/linuxbrew/.linuxbrew/bin",
-    join(homedir(), ".local/bin"),
+    `${homeDir()}/.local/bin`,
     "/usr/bin",
     "/bin",
     "/usr/sbin",
     "/sbin",
-    ...(process.env.PATH || "").split(":"),
-  ].filter(Boolean);
-  return {
-    ...process.env,
-    PATH: [...new Set(parts)].join(":"),
-    LANG: process.env.LANG || "en_US.UTF-8",
-    TERM: "xterm-256color",
-  };
+    ...(isWindows ? [] : (process.env.PATH || "").split(":")),
+  ].filter((part) => part && !(process.env.APPDIR && part.startsWith(process.env.APPDIR)));
+  const PATH = [...new Set(parts)].join(":");
+  if (isWindows)
+    return {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith("AHQ_"))),
+      PATH,
+      LANG: "C.UTF-8",
+      TERM: "xterm-256color",
+      BROWSER: forShell(join(hq, "lib/open-url.sh")), // trang đăng nhập mở bằng trình duyệt của Windows
+    };
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH, LANG: process.env.LANG || (process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8"), TERM: "xterm-256color" };
+  // AppImage trỏ các biến này vào thư viện của nó: git, tmux, claude dùng nhầm sẽ lỗi
+  if (process.env.APPDIR) for (const key of ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "LD_LIBRARY_PATH", "GSETTINGS_SCHEMA_DIR", "XDG_DATA_DIRS"]) delete env[key];
+  return env;
 }
 
 export function run(
   file: string,
   args: string[],
   options: { cwd?: string; timeout?: number } = {},
-): Promise<ActionResult> {
+): Promise<ActionResult & { stdout: string }> {
+  const cmd = command(file, args, options.cwd ?? hqDir(), childEnv());
   return new Promise((resolve) => {
     execFile(
-      file,
-      args,
+      cmd.file,
+      cmd.args,
       {
-        cwd: options.cwd ?? hqDir(),
-        env: childEnv(),
+        cwd: cmd.cwd,
+        env: cmd.env,
         timeout: options.timeout ?? 15000,
         maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
       },
       (error, stdout, stderr) => {
         const code =
@@ -108,11 +124,11 @@ export function run(
             : error
               ? 1
               : 0;
-        let output = `${stdout}${stderr}`.trimEnd();
+        let output = `${stdout}${stderr}`.replaceAll("\0", "").trimEnd(); // wsl.exe tự báo lỗi bằng UTF-16
         // Bị dừng do quá giờ: thường vì macOS đang hỏi quyền truy cập thư mục (Desktop, Documents) của repo
         if (error && (error as any).killed)
-          output += `${output ? "\n" : ""}Hết thời gian chờ (${Math.round((options.timeout ?? 15000) / 1000)} giây). Nếu repo nằm trong Desktop hoặc Documents, kiểm tra hộp thoại xin quyền truy cập của macOS.`;
-        resolve({ code, output });
+          output += `${output ? "\n" : ""}Hết thời gian chờ (${Math.round((options.timeout ?? 15000) / 1000)} giây).${process.platform === "darwin" ? " Nếu repo nằm trong Desktop hoặc Documents, kiểm tra hộp thoại xin quyền truy cập của macOS." : ""}`;
+        resolve({ code, output, stdout: stdout.trim() }); // stdout: để đọc kết quả, không lẫn cảnh báo từ stderr
       },
     );
   });
@@ -157,6 +173,7 @@ export function writeConfig(changes: Record<string, string>) {
       : `${text.replace(/\n?$/, "\n")}${key}=${quoted}\n`;
   }
   writeFileSync(file, text, { mode: 0o600 });
+  onlyOwner(file);
 }
 
 // ---------- projects.conf ----------
@@ -185,11 +202,11 @@ export async function writeProjects(projects: Project[]) {
       throw new Error(`${p.name}: nhánh chính không hợp lệ`);
     if (/[|\n]/.test(p.test))
       throw new Error(`${p.name}: lệnh test không được chứa | hoặc xuống dòng`);
-    const repo = p.path.replace(/^~(?=\/|$)/, homedir());
+    const repo = p.path.replace(/^~(?=\/|$)/, homeDir());
     const origin = await run("git", ["-C", repo, "remote", "get-url", "origin"]);
     if (origin.code !== 0) {
       // Repo trong Desktop/Documents: macOS chặn khi app chưa được cấp quyền (mỗi lần cài bản build mới phải cấp lại)
-      const denied = /not permitted|permission denied/i.test(origin.output);
+      const denied = process.platform === "darwin" && /not permitted|permission denied/i.test(origin.output);
       throw new Error(
         `${p.name}: không đọc được remote origin của ${repo}` +
           (origin.output ? ` (${origin.output.split("\n").pop()})` : "") +
@@ -217,7 +234,7 @@ export async function writeProjects(projects: Project[]) {
 
 /** Đọc sẵn tên, nhánh chính của repo người dùng vừa chọn, và báo ngay nếu chưa dùng được. */
 export async function repoInfo(path: string): Promise<RepoInfo> {
-  const repo = path.replace(/^~(?=\/|$)/, homedir());
+  const repo = path.replace(/^~(?=\/|$)/, homeDir());
   const git = (...args: string[]) => run("git", ["-C", repo, ...args]);
   const name = (path.split("/").filter(Boolean).pop() ?? "").replace(/[^\w.-]+/g, "-").slice(0, 40);
   const info: RepoInfo = { path, name, branch: "main" };
@@ -261,31 +278,6 @@ export function writeGroups(groups: Group[]) {
   writeFileSync(file, [...header, ...body].join("\n") + "\n");
 }
 
-// ---------- discord.conf (planner|id server|id kênh|tên kênh) ----------
-export function readDiscordLinks(): DiscordLink[] {
-  const file = join(hqDir(), "discord.conf");
-  if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith("#"))
-    .map((line) => {
-      const [planner = "", guildId = "", channelId = "", name = ""] = line.split("|").map((v) => v.trim());
-      return { planner, guildId, channelId, name };
-    })
-    .filter((l) => l.planner && /^\d+$/.test(l.guildId) && /^\d+$/.test(l.channelId));
-}
-
-export function writeDiscordLinks(links: DiscordLink[]) {
-  const file = join(hqDir(), "discord.conf");
-  const body = links.map((l) => [l.planner, l.guildId, l.channelId, l.name.replace(/[|\n\r]/g, " ")].join("|"));
-  writeFileSync(
-    `${file}.tmp`,
-    ["# Kênh Discord của từng planner. Mỗi dòng: planner|id server|id kênh|tên kênh. App ghi, sửa ở Cài đặt.", ...body].join("\n") + "\n",
-  );
-  renameSync(`${file}.tmp`, file);
-}
-
 export function appState(): AppState {
   const dir = hqDir();
   const valid = isHq(dir);
@@ -305,6 +297,7 @@ export function appState(): AppState {
     // setup.sh tạo state/env.sh: chưa có thì tác vụ nền chưa được cài, vẫn phải bấm Bật
     setupDone: readSettings().setupDone === true || !!(raw.AHQ_URL && raw.AHQ_TOKEN && projects.length && existsSync(join(dir, "state/env.sh"))),
     board: !raw.AHQ_URL || !raw.AHQ_TOKEN ? "none" : raw.AHQ_URL === local ? "local" : "server",
+    savedBoards: savedBoards(dir).map((b) => b.url),
     platform: process.platform,
     configExists: existsSync(join(dir, "config.env")),
     config,
@@ -320,7 +313,7 @@ const NS = process.env.AHQ_NS ? `-${process.env.AHQ_NS}` : ""; // bản tách ri
 export function tmuxArgs(session: string, ...args: string[]) {
   return ["-L", `ahq${NS}-${session === "planner" ? "planner" : "workers"}`, ...args];
 }
-async function tmuxWindows(session: string) {
+export async function tmuxWindows(session: string) {
   const result = await run("tmux", tmuxArgs(session, "list-windows", "-t", session, "-F", "#W"));
   return result.code === 0 ? result.output.split("\n").filter(Boolean) : null;
 }
@@ -382,22 +375,24 @@ export async function systemStatus(): Promise<SystemStatus> {
   const log = existsSync(logFile)
     ? readFileSync(logFile, "utf8").split("\n").slice(-60).join("\n")
     : "";
-  const workerWindows = (workers ?? []).filter((w) => /^T-/.test(w));
+  const workerWindows = (workers ?? []).filter((w) => TASK_KEY.test(w));
   return {
     services: [
-      { name: "Board", ...board },
+      { name: "Board", about: "Bảng chứa mọi task và trạng thái của chúng.", ...board },
       {
-        name: "Planner (tmux)",
+        name: "Planner",
+        about: "Nhận yêu cầu của bạn, lập kế hoạch rồi chia thành task.",
         ok: !!planner,
         detail: planner ? planner.join(", ") : "không chạy",
       },
       {
-        name: "Workers (tmux)",
+        name: "Worker",
+        about: "Làm từng task trên bản sao riêng của repo, nhiều worker cùng lúc.",
         ok: !!workers,
         detail: workers ? `${workerWindows.length} worker đang chạy` : "không chạy",
       },
-      { name: "Dispatcher", ...dispatcher },
-      { name: "Tự chạy khi đăng nhập", ...start },
+      { name: "Tự chạy task", about: "Planner tạo task xong thì phần này mở worker để làm, và dọn việc đã xong.", ...dispatcher },
+      { name: "Tự chạy khi đăng nhập", about: "Bật máy lên là planner và worker tự mở lại.", ...start },
       {
         name: "Cấu hình",
         ok: !!(config.AHQ_URL && config.AHQ_TOKEN && readProjects().length),
@@ -448,7 +443,7 @@ export function workerLogs(running: string[]): WorkerLog[] {
   const dir = join(hqDir(), "logs");
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
-    .filter((file) => /^T-\d+\.log$/.test(file))
+    .filter((file) => file.endsWith(".log") && TASK_KEY.test(file.slice(0, -4)))
     .map((file) => ({
       key: file.replace(/\.log$/, ""),
       modified: statSync(join(dir, file)).mtimeMs,
@@ -458,7 +453,7 @@ export function workerLogs(running: string[]): WorkerLog[] {
     .slice(0, 50);
 }
 export function readLog(key: string) {
-  if (!/^T-\d+$/.test(key)) throw new Error("Mã task không hợp lệ");
+  if (!TASK_KEY.test(key)) throw new Error("Mã task không hợp lệ");
   const file = join(hqDir(), "logs", `${key}.log`);
   if (!existsSync(file)) return "";
   const text = readFileSync(file, "utf8");
@@ -470,14 +465,14 @@ const NAME = /^[\w.-]{1,80}$/;
 function projectFor(name: string) {
   const project = readProjects().find((p) => p.name === name);
   if (!project) throw new Error(`Không có dự án ${name} trong projects.conf`);
-  return { ...project, repo: project.path.replace(/^~(?=\/|$)/, homedir()) };
+  return { ...project, repo: project.path.replace(/^~(?=\/|$)/, homeDir()) };
 }
 /** File kế hoạch của một planner: plans/<dự án>.md, hoặc plans/<nhóm>.md (ahq plan tạo từ mẫu nếu chưa có). */
 export async function planFile(planner: string) {
   const isGroup = readGroups().some((g) => g.name === planner);
   if (!isGroup) projectFor(planner);
   const result = await run("/bin/bash", [join(hqDir(), "bin/ahq"), "plan", isGroup ? "--group" : "--project", planner]);
-  const file = result.output.trim().split("\n").pop() ?? "";
+  const file = forApp(result.stdout.split("\n").pop() ?? "");
   if (result.code !== 0 || !file.endsWith(".md") || !existsSync(file))
     throw new Error(result.output || `Chưa có file kế hoạch của ${planner}`);
   return file;
@@ -492,8 +487,8 @@ function epicName(epic: string) {
 export async function epicWorktree(projectName: string, epic: string) {
   projectFor(projectName);
   const result = await run("/bin/bash", [join(hqDir(), "bin/ahq"), "_epic-wt", epicName(epic), projectName]);
-  const dir = result.output.trim().split("\n").pop() ?? "";
-  if (result.code !== 0 || !dir.startsWith(join(hqDir(), "worktrees") + "/"))
+  const dir = forApp(result.stdout.split("\n").pop() ?? "");
+  if (result.code !== 0 || !dir.startsWith(join(hqDir(), "worktrees") + sep))
     throw new Error(result.output || "Không tìm được worktree của epic");
   return dir;
 }
@@ -506,8 +501,8 @@ export async function listEpics(): Promise<EpicInfo[]> {
         timeout: 30000,
       });
       if (result.code !== 0) throw new Error(`ahq epics lỗi (${project.name})${result.output ? `: ${result.output.slice(-400)}` : ""}`);
-      const start = result.output.indexOf("[");
-      return start >= 0 ? (JSON.parse(result.output.slice(start)) as EpicInfo[]) : [];
+      const start = result.stdout.indexOf("[");
+      return start >= 0 ? (JSON.parse(result.stdout.slice(start)) as EpicInfo[]) : [];
     }),
   );
   const all = lists.flat();
@@ -520,8 +515,8 @@ export async function listEpics(): Promise<EpicInfo[]> {
 export async function machineModels(): Promise<MachineModels> {
   const result = await run("/bin/bash", [join(hqDir(), "bin/ahq"), "models"], { timeout: 30000 });
   if (result.code !== 0) throw new Error(`ahq models lỗi${result.output ? `: ${result.output.slice(-400)}` : ""}`);
-  const start = result.output.indexOf("{");
-  return start >= 0 ? { ...NO_MODELS, ...(JSON.parse(result.output.slice(start)) as MachineModels) } : NO_MODELS;
+  const start = result.stdout.indexOf("{");
+  return start >= 0 ? { ...NO_MODELS, ...(JSON.parse(result.stdout.slice(start)) as MachineModels) } : NO_MODELS;
 }
 
 const DIFF_LIMIT = 400 * 1024;

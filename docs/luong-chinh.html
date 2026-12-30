@@ -1,0 +1,27 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0}body{width:430px;background:#15110f;color:#f3ebe4;font:16px/1.42 -apple-system,"Helvetica Neue",sans-serif;padding:22px 18px 24px}
+h1{font-size:23px;line-height:1.25;margin-bottom:14px}
+.b{border:1.5px solid #3a302a;border-radius:14px;padding:13px 15px;background:#1e1916}
+.b h2{font-size:18px;display:flex;align-items:center;gap:9px;margin-bottom:4px}
+.b p{color:#d5c8bd}.b p+p{margin-top:6px}
+.n{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:15px;font-weight:700;color:#15110f}
+.me{border-color:#7fb4e6}.me .n{background:#7fb4e6}.ai{border-color:#e08562}.ai .n{background:#e08562}.may{border-color:#8fc9a4}.may .n{background:#8fc9a4}
+.k{margin-left:auto;font-size:13px;font-weight:600;border-radius:99px;padding:2px 10px;white-space:nowrap}
+.ai .k{background:#3a221a;color:#f2a88a}.may .k{background:#1b2c22;color:#a9dcbb}.me .k{background:#1a2836;color:#a5cdf2}
+.a{display:flex;align-items:center;gap:10px;padding:5px 0 5px 22px;color:#b9a99c;font-size:15px}.a i{font-style:normal;font-size:22px;line-height:1;color:#e9ddd3}
+.hoi{margin:11px 0 0;border-radius:11px;background:#2a211c;padding:10px 12px;color:#eadfd6}
+.hoi b{color:#f2a88a}
+.du{margin-top:20px;border-style:dashed}
+b{color:#fff}ul{padding-left:19px;color:#d5c8bd}li+li{margin-top:3px}
+</style><h1>1. Từ lúc bạn nhắn tới lúc merge</h1>
+<div class="b me"><h2><span class="n">1</span>Bạn nhắn việc<span class="k">bạn</span></h2><p>Nhắn planner trên máy tính hoặc điện thoại.</p></div>
+<div class="a"><i>↓</i></div>
+<div class="b ai"><h2><span class="n">2</span>Planner lên kế hoạch<span class="k">AI</span></h2><p>Đọc code, chia việc thành <b>task</b>, chọn model, rồi đưa task lên board. Không viết code.</p></div>
+<div class="a"><i>↓</i>có task mới là chạy ngay, không chờ 2 phút</div>
+<div class="b may"><h2><span class="n">3</span>Dispatcher mở worker<span class="k">script, không AI</span></h2><p>Phần chạy nền, thấy task sẵn sàng là mở worker. Mỗi task một worker, mặc định 3 cái cùng lúc.</p></div>
+<div class="a"><i>↓</i></div>
+<div class="b ai"><h2><span class="n">4</span>Worker làm task<span class="k">AI</span></h2><p>Viết code trong bản sao riêng của repo rồi báo xong.</p>
+<div class="hoi"><b>Bị vướng?</b> Worker nhắn thẳng planner. Planner trả lời thì worker làm tiếp. Planner không tự quyết được thì hỏi bạn ngay trong khung chat, điện thoại hiện thông báo.</div></div>
+<div class="a"><i>↓</i>task xong</div>
+<div class="b may"><h2><span class="n">5</span>Ghép, tạo PR, merge<span class="k">script, không AI</span></h2><p>Task xong thì ghép ngay vào <b>epic</b> (nhóm task của cùng một tính năng). Cả epic xong thì tự tạo PR. Bạn merge, hoặc bật <b>tự merge</b> để hệ thống làm luôn.</p></div>
+<div class="b may du"><h2>Phần xong được lên trước</h2><p>Có việc xong mà phải chờ việc khác cùng epic quá <b>30 phút</b>: hệ thống nhắc planner tách ra, cho phần xong merge trước.</p></div></html>

@@ -1047,3 +1047,18 @@ body {
     font-size: 16px;
   }
 }
+.alerts {
+  flex: none;
+  padding: 10px calc(16px + var(--safe-right)) 10px calc(16px + var(--safe-left));
+  border-bottom: 1px solid #5c2430;
+  background: #2a1218;
+  color: var(--danger);
+  line-height: 1.45;
+}
+.alerts p {
+  margin: 0;
+  color: inherit;
+}
+.alerts p + p {
+  margin-top: 6px;
+}

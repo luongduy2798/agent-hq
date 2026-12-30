@@ -28,7 +28,7 @@ for c in claude tmux gh jq git python3; do
   d=$(dirname "$(command -v "$c")"); case ":$P:" in *":$d:"*) ;; *) P="$P:$d" ;; esac
 done
 { echo "export PATH=\"${P#:}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\""
-  [ -n "$AHQ_NS" ] && echo "export AHQ_NS=\"$AHQ_NS\""; } > state/env.sh.new && mv state/env.sh.new state/env.sh
+  if [ -n "$AHQ_NS" ]; then echo "export AHQ_NS=\"$AHQ_NS\""; fi; } > state/env.sh.new && mv state/env.sh.new state/env.sh
 
 source lib/common.sh
 other=$(svc_dir dispatcher)
@@ -54,7 +54,6 @@ if [ "$MODE" != refresh ]; then
   curl -fsS --max-time 15 "${AHQ_URL%/}/healthz" >/dev/null || err "Không kết nối được board: ${AHQ_URL%/}/healthz"
   synced=$("$HQ/bin/ahq" sync-projects) || err "Board từ chối AHQ_TOKEN hoặc lỗi API (xem thông báo phía trên)"
   ok "Board $AHQ_URL${synced:+ (dự án: $synced)}"
-  if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then ok "Telegram"; else echo "  Chưa cài Telegram: việc cần bạn thì planner nhắn trong khung chat"; fi
 fi
 
 echo "3) Quyền và skill"
@@ -82,7 +81,7 @@ if [ "$MODE" = refresh ]; then
 fi
 "$HQ/start.sh" >/dev/null
 install_services
-ok "dispatcher mỗi ${DISPATCH_INTERVAL:-120}s, tự chạy khi đăng nhập"
+ok "tự chạy task mỗi ${DISPATCH_INTERVAL:-120}s, tự chạy khi đăng nhập"
 
 echo
 echo "Xong. Planner và worker xem trong app, hoặc:"

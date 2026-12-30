@@ -190,15 +190,57 @@ api() {
 
 uri() { jq -rn --arg s "$1" '$s|@uri'; }
 
-# Chuẩn hóa ID: chấp nhận 42, T-42, t-42
+# Mã task: tiền tố của planner + số đếm riêng (RED-12). Task có trước khi có mã ngắn, và mọi task khi board còn bản cũ,
+# là T-<id>. Mã này dùng ở mọi nơi: cửa sổ tmux, worktree, nhánh, log, state, commit. Lấy từ trường key của board, không
+# tự ghép từ id. only_keys: lọc các dòng (stdin) là mã task, để không lẫn với cửa sổ, thư mục khác.
+only_keys() { LC_ALL=C grep -E '^[A-Z][A-Z0-9]{0,3}-[0-9]+$'; }
+is_task_id() { case "$1" in [Tt]-[0-9]*|[0-9]*) return 0 ;; esac; printf '%s\n' "$1" | only_keys >/dev/null; }
+
+# Chuẩn hóa ID để gọi board: 42, T-42, t-42 thành 42; red-12 thành RED-12
 norm_id() {
   local s="${1#[Tt]-}"
-  case "$s" in ''|*[!0-9]*) die "ID không hợp lệ: $1" ;; esac
-  printf '%s' "$((10#$s))"
+  case "$s" in
+    ''|*[!0-9]*)
+      s=$(printf '%s\n' "$1" | LC_ALL=C tr 'a-z' 'A-Z' | only_keys) || die "ID không hợp lệ: $1"
+      printf '%s' "$s" ;;
+    *) printf '%s' "$((10#$s))" ;;
+  esac
 }
 
-# Mã ngắn của task: T-<số>
-task_key() { printf 'T-%s' "$(norm_id "$1")"; }
+# task_key ID: mã của task. Đưa số (hoặc T-<id>) thì hỏi board, vì task mới có mã khác. Đã có JSON của task thì dùng: prop key
+task_key() {
+  local id key=""
+  id=$(norm_id "$1") || exit 1
+  case "$id" in *[!0-9]*) printf '%s' "$id"; return ;; esac
+  [ -n "$AHQ_DRY_RUN" ] || key=$(get_task "$id" 2>/dev/null | prop key 2>/dev/null)
+  printf '%s' "${key:-T-$id}"
+}
+
+# set_prefix PLANNER CHỮ: đổi tiền tố mã task của planner trên board. Trả 1 nếu board không nhận chữ đó (lý do ở stderr),
+# 2 nếu chưa tới được board hoặc board còn bản cũ.
+set_prefix() {
+  local err
+  err=$(api PUT "prefixes/$(uri "$1")" "$(kv prefix "$2")" 2>&1 >/dev/null) && return 0
+  case "$err" in
+    *prefix_taken*) echo "Tiền tố $2 đã dùng cho $(printf '%s' "$err" | sed 's/.*prefix_taken: *//')" >&2; return 1 ;;
+    *invalid_prefix*) echo "Tiền tố gồm 2 đến 4 chữ hoặc số, bắt đầu bằng chữ, không dấu" >&2; return 1 ;;
+  esac
+  return 2
+}
+# push_prefixes: gửi lại các tiền tố đã đặt mà board chưa nhận (state/prefix-wait: planner|CHỮ, mỗi dòng một planner)
+push_prefixes() {
+  local f="$HQ/state/prefix-wait" p x err rc left=""
+  [ -s "$f" ] || return 0
+  while IFS='|' read -r p x; do
+    err=$(set_prefix "$p" "$x" 2>&1); rc=$?
+    case "$rc" in
+      0) log "Mã task của $p từ giờ là $x-<số>" ;;
+      1) log "Không đặt được tiền tố $x cho $p: $err" ;;
+      *) left="$left$p|$x"$'\n' ;;
+    esac
+  done < "$f"
+  if [ -n "$left" ]; then printf '%s' "$left" > "$f.tmp" && mv "$f.tmp" "$f"; else rm -f "$f"; fi
+}
 
 # query_status STATUS -> JSON array các task
 query_status() { api GET "tasks?status=$(uri "$1")"; }
@@ -365,7 +407,7 @@ cross_epics() {
     e=$(printf '%s' "$dep" | prop epic); e="${e#epic/}"
     case "$e" in ''|"$epic"|*[!A-Za-z0-9._-]*) continue ;; esac
     case "$seen" in *" $e "*) continue ;; esac
-    [ -n "$epic" ] && epic_has_task "$epic" "T-$d" && continue
+    [ -n "$epic" ] && epic_has_task "$epic" "$(printf '%s' "$dep" | prop key)" && continue
     seen="$seen$e "; echo "$e"
   done
 }
@@ -411,7 +453,7 @@ sync_epic_base() {
 
 # cleanup_task KEY STATUS BRANCH EPIC: xóa worktree của task, và nhánh task nếu đã squash vào epic.
 # Task không có epic giữ nhánh (đó là kết quả). Chỉ xóa đánh dấu khi đã dọn sạch, lỗi thì lượt sau thử lại.
-# Transcript của worker (~/.claude/projects/...-worktrees-T-n) vẫn giữ: ahq reject tạo lại worktree cùng đường dẫn và resume được.
+# Transcript của worker (~/.claude/projects/...-worktrees-<mã task>) vẫn giữ: ahq reject tạo lại worktree cùng đường dẫn và resume được.
 cleanup_task() {
   local key="$1" st="$2" br="$3" ep="$4" wt="$HQ/worktrees/$1" err="" e wl
   repo_lock || return 1
@@ -455,6 +497,61 @@ claude_limited() {
   until=$(head -n1 "$f" 2>/dev/null)
   [ "$until" -gt "$(date +%s)" ] 2>/dev/null && return 0
   rm -f "$f"; return 1
+}
+# ---------- Mất đăng nhập Claude ----------
+# state/claude-logout có nghĩa là Claude trên máy hết đăng nhập: không mở worker Claude, giữ tin của planner lại, và báo
+# thẳng cho người dùng bằng alert_user (planner cũng mất đăng nhập nên không nhắn được). Nội dung là trạng thái đăng nhập lúc mất ("1|hạn").
+# claude_login: "1|hạn" đang đăng nhập (hạn trống nếu Claude Code không cho biết), "0|" chưa đăng nhập, không in gì nếu không rõ
+claude_login() {
+  claude auth status 2>/dev/null </dev/null | python3 -c 'import json, sys
+try: d = json.load(sys.stdin)
+except ValueError: sys.exit()
+if isinstance(d.get("loggedIn"), bool): print("%d|%s" % (d["loggedIn"], d.get("loginExpiresAt") or ""))' 2>/dev/null
+}
+claude_logout_mark() {
+  local f="$HQ/state/claude-logout"
+  # Nhiều worker cùng lỗi một lúc: chỉ một worker tạo được file nên chỉ nhắn một lần
+  if ( set -C; claude_login > "$f" ) 2>/dev/null; then
+    log "Claude hết đăng nhập: tạm dừng worker Claude"
+    alert_user login "Claude trên máy đã hết đăng nhập: planner và worker dừng, task đang dở được giữ nguyên. Ở máy, mở app Agent HQ > Cài đặt > Đăng nhập lại, hoặc gõ /login trong một planner. Xong thì tự chạy tiếp."
+  else touch "$f"; fi
+}
+claude_logout_clear() {
+  [ -f "$HQ/state/claude-logout" ] || return 0
+  rm -f "$HQ/state/claude-logout"
+  alert_clear login
+  notify -q "✅ Claude đã đăng nhập lại, worker chạy tiếp các task đang dở."
+}
+# Đang dừng vì mất đăng nhập. Sau 30 phút cho thử lại một lượt: lỗi 401 có thể do phía Claude chứ không phải hết hạn
+claude_logged_out() { [ -n "$(find "$HQ/state" -maxdepth 1 -name claude-logout -mmin -30 2>/dev/null)" ]; }
+# Dispatcher gọi mỗi lượt (dưới 0,1 giây): biết mất đăng nhập cả khi không có worker nào chạy, biết lúc đăng nhập lại, và nhắc trước
+claude_login_watch() {
+  local f="$HQ/state/claude-logout" maybe="$HQ/state/claude-logout.maybe" warned="$HQ/state/claude-login-warned" now st note
+  command -v claude >/dev/null || return 0
+  now=$(claude_login); [ -n "$now" ] || return 0
+  # out: chưa đăng nhập hoặc quá hạn; soon + câu nhắc: hết trong vòng một ngày (có thể hết sớm hơn hạn tới 3 ngày); ok
+  st=$(python3 -c 'import sys, datetime as d
+ok, until = sys.argv[1].split("|", 1)
+try: t = d.datetime.fromisoformat(until.replace("Z", "+00:00"))
+except ValueError: t = None
+left = (t - d.datetime.now(d.timezone.utc)).total_seconds() / 3600 if t else 1e9
+if ok == "0" or left <= 0: print("out")
+elif left <= 96: print("soon", ("còn khoảng %d giờ" % (left - 72) if left > 73 else "có thể hết bất cứ lúc nào") + ", chậm nhất " + t.astimezone().strftime("%H:%M %d/%m"))
+else: print("ok")' "$now" 2>/dev/null)
+  if [ "$st" = out ]; then
+    # Hai lượt liền mới tính là mất: lúc đang đăng nhập lại có thể thấy "chưa đăng nhập" trong chốc lát
+    if [ -f "$f" ] || [ -f "$maybe" ]; then rm -f "$maybe"; claude_logout_mark; else touch "$maybe"; fi
+    return 0
+  fi
+  rm -f "$maybe"
+  [ ! -f "$f" ] || [ "$now" = "$(cat "$f")" ] || claude_logout_clear
+  note="${st#soon }"
+  if [ "$note" != "$st" ] && [ ! -f "$f" ] && [ "$(cat "$warned" 2>/dev/null)" != "$now" ]; then
+    printf '%s\n' "$now" > "$warned"
+    note="Đăng nhập Claude trên máy sắp hết hạn: $note. Hết hạn là planner và worker dừng. Khi ngồi máy, mở app Agent HQ > Cài đặt > Đăng nhập lại, hoặc gõ /login trong một planner."
+    notify_one "⚠️ $note Bạn không tự đăng nhập được: nhắn người dùng câu này ngay, kèm công cụ PushNotification." || alert_user login "$note"
+  fi
+  return 0
 }
 # limit_reset_epoch "You've hit your 5-hour limit · resets 11:40pm (Asia/Saigon)": thời điểm reset (epoch).
 # Câu báo có thể kèm ngày ("resets Dec 12, 5am"). Không đọc được thì 30 phút nữa.
@@ -555,8 +652,9 @@ is_trial() { printf '%s' "$1" | prop spec | grep -qE '^[[:space:]*-]*POC[*]*:'; 
 # Trả 0 khi Done, 2 khi trả về worker hoặc cần người xem, 1 khi lỗi, 9 khi task vừa bị đổi sang epic khác.
 merge_into_epic_run() {
   local id key task name epic branch proj ename wt twt summary sha n err
-  id=$(norm_id "$1"); key=$(task_key "$id")
+  id=$(norm_id "$1")
   task=$(get_task "$id") || return 1
+  key=$(printf '%s' "$task" | prop key)
   name=$(printf '%s' "$task" | prop name)
   epic=$(printf '%s' "$task" | prop epic)
   [ "$epic" = "$2" ] || return 9
@@ -668,8 +766,10 @@ merge_into_epic_run() {
 #   notify "tin"     mọi sự kiện của hệ thống -> khung chat planner (lib/planner-events.py), planner tự xử lý.
 #                    Ghi "[dự án]" ở đầu tin để đúng planner nhận; không ghi thì mọi planner nhận.
 #   notify -q "tin"  hệ thống đang tự lo, planner chỉ cần biết: không nhắn riêng, đi kèm tin sau.
-#   tell_user "tin"  báo người dùng qua Telegram: chỉ khi planner không tự quyết được (ahq escalate, ahq notify) hoặc
-#                    chính planner không nhận được tin. Chưa cài Telegram thì trả lỗi để nơi gọi biết là chưa ai được báo.
+#   notify_one "tin" chỉ một planner đang mở nhận: tin chung của cả máy, để người dùng không bị mỗi planner nhắn một lần.
+#   alert_user KHÓA "tin"   báo thẳng người dùng, chỉ khi planner không nói được (Claude mất đăng nhập, chính planner đứng):
+#                    thông báo và thanh bên của app, dải đỏ trên web board, tới khi alert_clear KHÓA.
+#                    Việc cần người dùng quyết thì planner tự hỏi trong khung chat, kèm PushNotification.
 planner_env() {
   local p
   export HQ AHQ_URL AHQ_TMUX_P AHQ_TMUX_W MAX_WORKERS ESCALATE_AFTER_MIN IDLE_AFTER_MIN SILENT_AFTER_MIN LONG_AFTER_MIN SHIP_AFTER_MIN AUTO_MERGE
@@ -688,21 +788,29 @@ notify() {
 }
 # planner_sync: đọc thay đổi trên board, tìm chỗ đứng việc, gửi mọi tin đang chờ cho planner. Dispatcher gọi mỗi lượt.
 planner_sync() {
-  local out
   [ -n "$AHQ_DRY_RUN" ] && return 0
   # Token qua stdin, không đưa vào biến môi trường hay tham số
-  out=$( planner_env; printf '%s\n' "$AHQ_TOKEN" | python3 "$HQ/lib/planner-events.py" sync 2>>"$HQ/logs/agent-hq.log" )
-  [ -z "$out" ] || tell_user "⛔ $out"
+  ( planner_env; printf '%s\n' "$AHQ_TOKEN" | python3 "$HQ/lib/planner-events.py" sync 2>>"$HQ/logs/agent-hq.log" )
   return 0
 }
-telegram_on() { [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; }
-tell_user() {
-  telegram_on || { log "báo người dùng (chưa cài Telegram, chưa gửi được): $*"; return 1; }
-  curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
-    --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" \
-    --data-urlencode "text=$*" \
-    --data-urlencode "disable_web_page_preview=true" >/dev/null || log "Gửi Telegram thất bại"
+notify_one() {
+  local p open
+  open=$(tmux_p list-windows -t planner -F '#W' 2>/dev/null)
+  for p in $(project_names); do
+    printf '%s\n' "$open" | grep -qxF -- "$(planner_of "$p")" || continue
+    log "$*"
+    [ -n "$AHQ_DRY_RUN" ] && return 0
+    ( planner_env; python3 "$HQ/lib/planner-events.py" add "$p" "$*" ) 2>>"$HQ/logs/agent-hq.log"; return
+  done
+  return 1
 }
+alert_user() {
+  log "báo người dùng: $2"
+  [ -n "$AHQ_DRY_RUN" ] && return 0
+  mkdir -p "$HQ/state/alerts" && printf '%s\n' "$2" > "$HQ/state/alerts/.$1" && mv "$HQ/state/alerts/.$1" "$HQ/state/alerts/$1"
+}
+alert_clear() { rm -f "$HQ/state/alerts/$1"; }
+alerts_json() { local f; for f in "$HQ"/state/alerts/*; do [ -f "$f" ] && jq -Rs 'rtrimstr("\n")' "$f"; done | jq -sc .; }
 
 # Máy có thể có nhiều bản codex (Homebrew, nvm...) và PATH trong tmux khác terminal: chọn bản mới nhất,
 # hoặc theo CODEX_BIN trong config.env

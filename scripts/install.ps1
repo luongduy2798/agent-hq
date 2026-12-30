@@ -5,6 +5,15 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 if ($PSVersionTable.PSVersion.Major -lt 6) { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 }
 
+# PowerShell 5 (có sẵn trong Windows) đọc file tải về không theo UTF-8 nên chữ tiếng Việt bị hỏng: tải lại cho đúng
+if ("ế".Length -ne 1) {
+  $Client = New-Object Net.WebClient
+  $Client.Encoding = [Text.Encoding]::UTF8
+  $Source = if ($env:AGENT_HQ_REPOSITORY) { $env:AGENT_HQ_REPOSITORY } else { "luongduy2798/agent-hq" }
+  Invoke-Expression $Client.DownloadString("https://github.com/$Source/releases/latest/download/install.ps1")
+  return
+}
+
 function Invoke-WithRetry {
   param([Parameter(Mandatory = $true)][scriptblock]$Operation, [Parameter(Mandatory = $true)][string]$Label)
   for ($Attempt = 1; $Attempt -le 3; $Attempt++) {
@@ -22,8 +31,9 @@ if (-not [Environment]::Is64BitOperatingSystem) { throw "Agent HQ cần Windows 
 # WSL2: cần quyền admin và khởi động lại một lần nên để người dùng tự chạy
 $HasWsl = $false
 if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
-  & wsl.exe -e true 2>$null | Out-Null
-  $HasWsl = ($LASTEXITCODE -eq 0)
+  # WSL in tên bằng UTF-16 nên có ký tự 0 xen giữa. Bản do Docker Desktop tạo không dùng được
+  $Distros = @(& wsl.exe -l -q 2>$null) | ForEach-Object { ($_ -replace "`0", "").Trim() }
+  $HasWsl = [bool]($Distros | Where-Object { $_ -match '^[\w.-]+$' -and $_ -notmatch '^(docker-desktop|rancher-desktop|podman-)' })
 }
 if (-not $HasWsl) {
   Write-Host ""

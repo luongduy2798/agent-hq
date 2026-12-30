@@ -34,14 +34,21 @@ mkdir "$TEMP_DIR/app"; tar -xzf "$TEMP_DIR/$ASSET" -C "$TEMP_DIR/app"
 [ -f "$TEMP_DIR/app/server.mjs" ] || fail "gói board thiếu file"
 
 if [ ! -s .env ]; then
+  # Board dựng cách khác (vd từ mã nguồn) dùng chung tên và dữ liệu: dựng tiếp ở đây sẽ đè lên board đang chạy
+  OTHER="$(docker ps -a --filter label=com.docker.compose.project=agent-hq-board --format '{{.Label "com.docker.compose.project.working_dir"}}' | grep -vxF -e "$(pwd)" -e "$(pwd -P)" | head -n 1)"
+  [ -z "$OTHER" ] || fail "server đã có board ở $OTHER, không cần chạy lệnh này. Trong app chọn \"Nhập địa chỉ và mã API riêng\", mã là dòng API_TOKEN trong $OTHER/.env"
   DOMAIN="${AGENT_HQ_BOARD_DOMAIN:-}"
-  if [ -z "$DOMAIN" ]; then ask "Tên miền của board (đã trỏ về server này), ví dụ board.example.com: "; DOMAIN="$REPLY"; fi
+  if [ -z "$DOMAIN" ]; then ask "Địa chỉ mở board, thường là một subdomain, ví dụ board.tenmien.com: "; DOMAIN="$REPLY"; fi
   DOMAIN="$(printf '%s' "$DOMAIN" | sed -e 's#^https\{0,1\}://##' -e 's#/.*##')"
-  printf '%s\n' "$DOMAIN" | grep -Eq '^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$' || fail "tên miền không hợp lệ: $DOMAIN"
+  printf '%s\n' "$DOMAIN" | grep -Eq '^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$' || fail "địa chỉ không hợp lệ: $DOMAIN"
   HTTPS="${AGENT_HQ_BOARD_HTTPS:-}"
   if [ -z "$HTTPS" ]; then
-    echo "Board cần HTTPS. Chọn Y để tự cài (dùng cổng 80 và 443). Đã có Nginx hay proxy khác thì chọn n." > /dev/tty
-    ask "Tự cài HTTPS? [Y/n] "; case "$REPLY" in n|N) HTTPS=no ;; *) HTTPS=yes ;; esac
+    # Cổng 80, 443 đã có web khác dùng: board chạy sau proxy có sẵn, không hỏi
+    if docker ps --format '{{.Ports}}' | grep -Eq ':(80|443)->' || { command -v ss >/dev/null 2>&1 && ss -ltn | grep -Eq ':(80|443)[[:space:]]'; }; then
+      HTTPS=no; echo "Server đã có web ở cổng 80, 443: board sẽ chạy sau Nginx hay proxy đang có"
+    else
+      ask "Tự cài HTTPS cho board? Dùng Cloudflare Tunnel hay proxy khác thì chọn n. [Y/n] "; case "$REPLY" in n|N) HTTPS=no ;; *) HTTPS=yes ;; esac
+    fi
   fi
   PASSWORD="${AGENT_HQ_BOARD_PASSWORD:-}"
   while [ -z "$PASSWORD" ]; do
@@ -129,7 +136,11 @@ TOKEN="$(sed -n 's/^API_TOKEN=//p' .env)"
 CODE="ahq1.$(printf '%s\n%s' "$ORIGIN" "$TOKEN" | base64 | tr -d '\n=' | tr '+/' '-_')"
 echo
 echo "Board đang chạy: $ORIGIN"
-[ "$HTTPS" = yes ] || echo "Trỏ Nginx của bạn (HTTPS, $DOMAIN) về http://127.0.0.1:8790. Muốn chặn dò mật khẩu theo từng người: đặt header X-Real-IP và điền TRUSTED_PROXY_IP trong $DIR/.env."
+if [ "$HTTPS" != yes ]; then
+  echo "Còn một bước: trong Nginx, Nginx Proxy Manager hay Cloudflare Tunnel, trỏ $DOMAIN (HTTPS) về http://127.0.0.1:8790"
+  echo "Proxy chạy trong Docker thì không vào được địa chỉ đó: nối board vào mạng của proxy rồi trỏ về http://agent-hq-board:8790."
+  echo "Cách nối: https://github.com/$REPOSITORY/blob/main/board/README.md#board-sau-proxy"
+fi
 echo
 echo "Mã kết nối, dán vào app Agent HQ (giữ kín như mật khẩu):"
 echo

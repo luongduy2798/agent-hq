@@ -16,7 +16,7 @@ source "$HQ/lib/common.sh"
 export AHQ_ACTOR=dispatcher
 
 ID=$(norm_id "$1"); MODE="${2:-new}"
-KEY=$(task_key "$ID")
+KEY="${3:-$(task_key "$ID")}"
 LOGJ="$HQ/logs/$KEY.jsonl"
 LOGT="$HQ/logs/$KEY.log"
 WT="$HQ/worktrees/$KEY"
@@ -201,12 +201,12 @@ $INFO"
 else
   RESUME=""
   # Tóm tắt của các task phụ thuộc (ahq finish), để worker biết task trước đã làm gì mà không phải đọc lại hết code.
-  # Lấy từ state/, hoặc từ thân commit ghép "T-n: ..." trên nhánh epic của task đó nếu state đã dọn.
+  # Lấy từ state/, hoặc từ thân commit ghép "<mã task>: ..." trên nhánh epic của task đó nếu state đã dọn.
   DEP_NOTES=""
   # Task phụ thuộc có thể thuộc repo khác cùng nhóm (vd app chờ server): đọc commit ở repo của chính task đó.
   DEP_NOTES=""
   for d in $(printf '%s' "$page" | prop blocked_by | tr ',' ' '); do
-    dkey=$(task_key "$d"); dtask=$(get_task "$d")
+    dtask=$(get_task "$d"); dkey=$(printf '%s' "$dtask" | prop key)
     dproj=$(printf '%s' "$dtask" | prop project); depic=$(printf '%s' "$dtask" | prop epic)
     drepo="$REPO_DIR"; dwhere="cùng repo, code đã có trong worktree"
     if [ -n "$dproj" ] && [ "$dproj" != "$PROJECT" ] && project_names | grep -qxF "$dproj"; then
@@ -395,6 +395,11 @@ else
   fi
   # Hết giới hạn sử dụng (429 "You've hit your ... limit · resets ..."): tạm dừng worker Claude tới lúc reset
   LIMIT_MSG=$(printf '%s' "$RESULT" | jq -r 'select(.api_error_status == 429 or ((.result // "") | test("hit your .*limit"; "i"))) | .result // "limit"' 2>/dev/null)
+  # Mất đăng nhập Claude (hết hạn, bị thu hồi): giữ task, nhắn thẳng người dùng
+  AUTH_LOST=$(printf '%s' "$RESULT" | jq -r 'select(.is_error == true and (.api_error_status == 401 or ((.result // "")
+    | test("run /login|failed to authenticate|login expired|login reached its time limit"; "i")))) | .result // "401"' 2>/dev/null)
+  # Chạy được bình thường thì chắc chắn đang có đăng nhập
+  [ "$(printf '%s' "$RESULT" | jq -r '.is_error' 2>/dev/null)" != false ] || claude_logout_clear
   RUN_TURNS=$(printf '%s' "$RESULT" | jq -r '.num_turns // 0' 2>/dev/null)
   # Model thật mà alias (sonnet, opus...) trỏ tới, lấy từ sự kiện init; đổi thì gửi bảng alias mới lên board
   RUN_MODEL=$(tail -n +"$((LOGJ_START + 1))" "$LOGJ" | jq -R -r 'fromjson? | select(.type == "system" and .subtype == "init") | .model // empty' | tail -n1)
@@ -423,6 +428,12 @@ if [ "$STATUS" = "Review" ]; then
   # Lỗi không tự xử lý được (không tạo được worktree epic, mất nhánh...): task kẹt ở Review, phải báo người dùng
   [ "$MERGE_RC" = 1 ] && [ "$STATUS" = Review ] && \
     notify "⚠️ [$PROJECT] $KEY dev xong nhưng không ghép được vào ${EPIC:-epic}. Xem log: $LOGT. Sửa xong thì chạy: ahq merge $KEY"
+elif [ "$STATUS" = "In progress" ] && [ -n "$AUTH_LOST" ]; then
+  # Không hỏi planner (planner cũng mất đăng nhập): task về Resume, chạy tiếp cùng phiên khi đã đăng nhập lại
+  claude_logout_mark
+  update_task "$ID" "$(kv answer "Lần chạy trước dừng vì Claude trên máy hết đăng nhập, không phải lỗi của task. Làm tiếp từ chỗ đang dở.")" "$(kv status Resume)" >/dev/null
+  STATUS="Resume"
+  say "Mất đăng nhập Claude ($AUTH_LOST): task về Resume, chờ đăng nhập lại"
 elif [ "$STATUS" = "In progress" ] && [ -n "$LIMIT_MSG" ]; then
   # Không hỏi planner: task về Resume, dispatcher chờ tới lúc reset rồi chạy tiếp (cùng phiên, đủ ngữ cảnh)
   UNTIL=$(limit_reset_epoch "$LIMIT_MSG")

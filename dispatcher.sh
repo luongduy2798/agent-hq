@@ -27,7 +27,7 @@ if [ ! -f "$HQ/state/paused" ]; then
   # Server workers tạo trước khi có tác vụ launchd (không thuộc launchd): hết worker thì tắt, để launchd mở lại đúng cách.
   # Chỉ làm ở lượt chưa chạy trong tmux (tắt server từ bên trong thì chính lượt này chết theo).
   if [ -z "$AHQ_VIA_TMUX" ] && tmux_w list-sessions >/dev/null 2>&1 && ! tmux_job_running workers \
-    && ! tmux_w list-windows -t workers -F '#W' 2>/dev/null | grep -q '^T-'; then
+    && ! tmux_w list-windows -t workers -F '#W' 2>/dev/null | only_keys >/dev/null; then
     tmux_w kill-server 2>/dev/null; sleep 1
     ensure_workers && log "Chuyển tmux workers sang tác vụ launchd riêng"
   fi
@@ -52,8 +52,8 @@ LAST_SCHEDULED=$(jq -r '.last_scheduled // 0' "$HQ/state/dispatch.json" 2>/dev/n
 jq -nc --arg t "$TRIGGER" --argjson at "$NOW" --argjson ls "${LAST_SCHEDULED:-0}" --argjson i "$INTERVAL" --argjson p "$PAUSED" \
   '{trigger: $t, at: $at, last_scheduled: $ls, interval: $i, paused: $p}' > "$HQ/state/dispatch.json.tmp" \
   && mv "$HQ/state/dispatch.json.tmp" "$HQ/state/dispatch.json"
-( api POST dispatcher/runs "$(jq -nc --arg t "$TRIGGER" --argjson i "$INTERVAL" --argjson p "$PAUSED" \
-    '{trigger: $t, interval: $i, paused: $p}')" >/dev/null 2>&1 & )
+( api POST dispatcher/runs "$(jq -nc --arg t "$TRIGGER" --argjson i "$INTERVAL" --argjson p "$PAUSED" --argjson a "$(alerts_json)" \
+    '{trigger: $t, interval: $i, paused: $p, alerts: $a}')" >/dev/null 2>&1 & )
 # Đang tạm dừng (stop.sh): không giao task, không mở lại phiên tmux. start.sh bỏ tạm dừng.
 $PAUSED && exit 0
 
@@ -68,6 +68,7 @@ ROUND=$(mktemp -d "$HQ/state/round.XXXXXX")
 # Có lượt gọi tới đúng lúc lượt này đã qua vòng kiểm tra cuối: gọi lại ngay, không để task chờ tới lượt launchd sau
 trap 'rmdir "$LOCK" 2>/dev/null; rm -rf "${ROUND:?}"; [ -f "$AGAIN" ] && kick 1' EXIT
 
+claude_login_watch
 for round in 1 2 3; do
 rm -f "$AGAIN"; rm -f "${ROUND:?}"/*
 
@@ -75,7 +76,7 @@ WS="workers"
 # Chưa có phiên workers mà lượt này đang ở trong tmux (vd kick từ planner): chờ lượt launchd sau mở phiên
 ensure_workers || { log "Không mở được tmux workers (tác vụ launchd com.agenthq.tmux-workers): chờ lượt sau"; break; }
 
-running() { worker_windows | grep -c '^T-' ; }
+running() { worker_windows | only_keys | grep -c . ; }
 has_window() { worker_windows | grep -qx "$1"; }
 
 # deps_done TASK_JSON -> 0 nếu mọi task trong blocked_by đã Done (board tính sẵn)
@@ -85,7 +86,7 @@ deps_done() { [ "$(printf '%s' "$1" | jq -r '.deps_done')" = "true" ]; }
 # chờ (ghi tên epic ở state/<task>.waitmerge cho ahq list); 2 nếu chưa biết (board hoặc git lỗi), lượt sau thử lại.
 # Kết quả từng epic giữ trong $ROUND để nhiều task chờ chung một epic chỉ kiểm tra (fetch, gọi GitHub) một lần mỗi vòng.
 deps_merged() (
-  key="T-$(printf '%s' "$1" | jq -r '.id')"; wait="$HQ/state/$key.waitmerge"
+  key=$(printf '%s' "$1" | prop key); wait="$HQ/state/$key.waitmerge"
   proj=$(printf '%s' "$1" | prop project)
   [ -n "$(printf '%s' "$1" | jq -r '.blocked_by[]?')" ] && project_names | grep -qxF "$proj" || exit 0
   load_project "$proj"
@@ -109,15 +110,14 @@ deps_merged() (
 query_status Waiting | jq -c '.[] | select(.deps_done)' | while IFS= read -r page; do
   deps_merged "$page" || continue
   id=$(printf '%s' "$page" | jq -r '.id')
-  set_status "$id" Ready Waiting && log "$(task_key "$id") Waiting -> Ready"
+  set_status "$id" Ready Waiting && log "$(printf '%s' "$page" | prop key) Waiting -> Ready"
 done
 
 # 1b. Task mồ côi: "In progress" mà không còn cửa sổ worker và tiến trình worker-run (state/<task>.pid) đã chết, vd tmux
 # worker bị macOS Force Quit kèm app worker đang chạy (Blender). Lần đầu chạy lại (Resume, hoặc Ready nếu chưa có
 # session); lần thứ hai thì Failed: chính task đó nhiều khả năng làm chết worker, chạy lại nữa chỉ lặp vòng.
 # Đếm ở state/<task>.orphan, xóa khi dọn task. Đổi trạng thái có điều kiện (expect_status) để không đè task vừa xong.
-query_status "In progress" | jq -r '.[] | "\(.id) \(.session_id // "")"' | while read -r id sid; do
-  key=$(task_key "$id")
+query_status "In progress" | jq -r '.[] | "\(.id) \(.key) \(.session_id // "")"' | while read -r id key sid; do
   has_window "$key" && continue
   pidf="$HQ/state/$key.pid"
   if [ -f "$pidf" ] && ps -p "$(cat "$pidf")" -o command= 2>/dev/null | grep -F worker-run | grep -qF -- "$id"; then continue; fi
@@ -135,13 +135,12 @@ query_status "In progress" | jq -r '.[] | "\(.id) \(.session_id // "")"' | while
 done
 
 # 3. Chạy worker
-launch() { # launch ID MODE TRẠNG_THÁI_HIỆN_TẠI
-  local id="$1" mode="$2" from="$3" key
-  key=$(task_key "$id")
+launch() { # launch ID MÃ MODE TRẠNG_THÁI_HIỆN_TẠI
+  local id="$1" key="$2" mode="$3" from="$4"
   has_window "$key" && return 0
   # Nhận task có điều kiện: nếu trạng thái vừa bị đổi ở nơi khác (web, planner) thì bỏ qua
   set_status "$id" "In progress" "$from" 2>/dev/null || { log "$key bỏ qua: trạng thái đã đổi"; return 1; }
-  tmux_w new-window -d -t "$WS:" -n "$key" "$(printf '%q ' "$HQ/worker-run.sh" "$id" "$mode")"
+  tmux_w new-window -d -t "$WS:" -n "$key" "$(printf '%q ' "$HQ/worker-run.sh" "$id" "$mode" "$key")"
   log "$key bắt đầu ($mode)"
 }
 
@@ -163,28 +162,28 @@ for st in Resume Ready; do
   [ "$slots" -le 0 ] && break
   query_status "$st" | fair_order | while IFS= read -r page; do
     [ "$(( ${MAX_WORKERS:-3} - $(running) ))" -le 0 ] && break
-    id=$(printf '%s' "$page" | jq -r '.id')
-    # Hết giới hạn sử dụng Claude (state/claude-limit): chưa mở worker Claude, task Codex vẫn chạy
-    if claude_limited; then
+    id=$(printf '%s' "$page" | jq -r '.id'); key=$(printf '%s' "$page" | prop key)
+    # Hết giới hạn sử dụng Claude (state/claude-limit) hoặc mất đăng nhập: chưa mở worker Claude, task Codex vẫn chạy
+    if claude_limited || claude_logged_out; then
       tmodel=$(printf '%s' "$page" | jq -r '.model // ""')
       case "$tmodel" in codex|codex/*) ;; *) [ "${WORKER_PROVIDER:-claude}" = codex ] || continue ;; esac
     fi
     if [ "$st" = "Ready" ] && ! deps_done "$page"; then
-      set_status "$id" Waiting Ready && log "$(task_key "$id") còn phụ thuộc -> Waiting"
+      set_status "$id" Waiting Ready && log "$key còn phụ thuộc -> Waiting"
       continue
     fi
     if [ "$st" = "Ready" ]; then
       deps_merged "$page"; rc=$?
-      [ "$rc" = 1 ] && set_status "$id" Waiting Ready && log "$(task_key "$id") phụ thuộc chưa merge -> Waiting"
+      [ "$rc" = 1 ] && set_status "$id" Waiting Ready && log "$key phụ thuộc chưa merge -> Waiting"
       [ "$rc" = 0 ] || continue
     fi
-    if [ "$st" = "Resume" ]; then launch "$id" resume Resume; else launch "$id" new Ready; fi
+    if [ "$st" = "Resume" ]; then launch "$id" "$key" resume Resume; else launch "$id" "$key" new Ready; fi
   done
 done
 
-# 4. Dọn worktree và nhánh của task Done/Cancelled. Xét cả state/T-*.id lẫn thư mục worktrees/T-*,
+# 4. Dọn worktree và nhánh của task Done/Cancelled. Xét cả state/<mã>.id lẫn thư mục worktrees/<mã>,
 #    nên lần dọn nào bị lỗi thì lượt sau dọn lại.
-keys=$( { ls "$HQ"/state/ 2>/dev/null | sed -n 's/^\(T-[0-9]*\)\.id$/\1/p'; ls "$HQ"/worktrees/ 2>/dev/null | grep -E '^T-[0-9]+$'; } | sort -u)
+keys=$( { ls "$HQ"/state/ 2>/dev/null | sed -n 's/\.id$//p'; ls "$HQ"/worktrees/ 2>/dev/null; } | only_keys | sort -u)
 for key in $keys; do
   has_window "$key" && continue
   page=$(get_task "$key" 2>/dev/null) || continue
@@ -207,11 +206,12 @@ done
 # 2. Planner phải biết hết: mọi sự kiện từ lượt trước, và việc nào đang đứng. Đặt ngoài vòng lặp để vẫn chạy khi không mở
 #    được tmux workers.
 planner_sync
+push_prefixes
 
 # 5. Log của task không đổi quá LOG_KEEP_DAYS ngày thì xóa. Log chung giữ 5000 dòng cuối.
-find "$HQ/logs" -maxdepth 1 -name 'T-*' -mtime +"${LOG_KEEP_DAYS:-30}" -delete 2>/dev/null
+LC_ALL=C find "$HQ/logs" -maxdepth 1 -name '[A-Z]*-[0-9]*.*' -mtime +"${LOG_KEEP_DAYS:-30}" -delete 2>/dev/null
 # Ảnh worker chụp cho task "Cần nhìn hình": giữ 7 ngày cho planner và người dùng xem
-[ ! -d "$HQ/state/shots" ] || find "$HQ/state/shots" -mindepth 1 -maxdepth 1 -name 'T-*' -mtime +7 -exec rm -rf {} + 2>/dev/null
+[ ! -d "$HQ/state/shots" ] || LC_ALL=C find "$HQ/state/shots" -mindepth 1 -maxdepth 1 -name '[A-Z]*-[0-9]*' -mtime +7 -exec rm -rf {} + 2>/dev/null
 if [ "$(wc -l < "$HQ/logs/agent-hq.log" 2>/dev/null || echo 0)" -gt 10000 ]; then
   tail -n 5000 "$HQ/logs/agent-hq.log" > "$HQ/logs/agent-hq.log.tmp" && mv "$HQ/logs/agent-hq.log.tmp" "$HQ/logs/agent-hq.log"
 fi

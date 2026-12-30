@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Hook PreToolUse (Bash, Edit, Write, NotebookEdit, SendMessage) của planner: chặn planner tự viết code.
+"""Hook PreToolUse (Bash, Edit, Write, NotebookEdit, SendMessage) của planner: chặn planner tự làm việc của worker.
 
-Planner chỉ lên kế hoạch và điều phối: đọc code, viết spec, giao task, xem kết quả. Code (kể cả mẫu thử, hiệu ứng,
-CSS, bản vá, script) do worker viết. Được ghi: .md, .txt, .json, .csv, ảnh, và trang .html chỉ có chữ và hình
-(artifact để người dùng duyệt), không có <script>, <canvas>.
+Planner chỉ lên kế hoạch và điều phối: đọc code, viết spec, giao task, xem kết quả. Hai lớp chặn:
+1. Chỗ ghi: chỉ thư mục kế hoạch (plans/), ảnh kết quả (state/shots/), logs/, bộ nhớ của Claude và thư mục nháp tạm. Mọi chỗ
+   khác, nhất là repo và worktree, đều chặn dù là file gì (một file .txt trống cũng là việc của worker).
+2. Loại file: ở chỗ được ghi cũng không có code (kể cả mẫu thử, hiệu ứng, CSS, bản vá, script). Được: .md, .txt, .json,
+   .csv, ảnh, và trang .html chỉ có chữ và hình (artifact để người dùng duyệt), không có <script>, <canvas>.
 Chặn: thoát mã 2, lời nhắn ở stderr được đưa lại cho planner.
 
 planner-guard.py text < nội_dung: xét chữ planner gửi cho worker (spec, trả lời, góp ý; bin/ahq gọi).
 """
 import json
+import os
 import re
 import sys
 
@@ -40,9 +43,87 @@ READERS = re.compile(r"^(?:git|grep|egrep|rg|cat|sed|ls|find|head|tail|wc|awk|di
 PATCH = re.compile(r"\bgit apply\b|[\w/-]\.(?:diff|patch)\b")
 CODE_LINE = re.compile(r"^\s*(?!//|#|-\s|\*\s|\d+\.\s).*(?:;|\{|=>|\)\s*,?)\s*$|^\s*[})\]]+[;,)]*\s*$|^\s*</?[a-zA-Z][^>]*>\s*$")
 MAX_CODE_LINES = 12
+HQ = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+# Chỗ planner được ghi. Thư mục tạm có cả thư mục nháp của phiên Claude
+ROOTS = [os.path.realpath(os.path.expanduser(p)) for p in (
+    HQ + "/plans", HQ + "/state/shots", HQ + "/logs", "~/.claude/plans", "~/.claude/projects", "/tmp", "/var/tmp", "/var/folders",
+    os.environ.get("TMPDIR") or "/tmp", "/dev")]
+PLAIN_PATH = re.compile(r"[\w./~${}@%+:,-]+")
 MSG = ("Chặn: planner không viết code ({what}). Planner chỉ lên kế hoạch và điều phối. Giao worker: ghi vào spec bằng chữ "
        "muốn gì, file nào, số đo và ảnh mẫu nào, điều kiện xong; việc cần nhìn hình thì thêm dòng 'Cần nhìn hình: ...' để worker "
        "tự chạy và chụp. Không tìm cách ghi vòng qua lệnh khác. Đang làm dở thì giao phần còn lại cho worker ngay.")
+MSG_PLACE = ("Chặn: planner không tự tạo hay sửa file ở đây ({what}). Planner chỉ ghi kế hoạch, spec ở " + HQ + "/plans và bản "
+             "nháp ở thư mục tạm. Việc nào ra file trong repo, kể cả một file trống hay một dòng chữ, là task của worker: tạo task "
+             "ngay bằng ahq add (việc nhỏ thì haiku/low), rồi báo người dùng là đã giao. Không hỏi lại, không ghi vòng qua lệnh khác.")
+
+
+def misplaced(path, cwd=None, link=False):
+    """Tên file nếu nằm ngoài chỗ planner được ghi. Không rõ đường dẫn (còn biến, ký tự lạ) thì bỏ qua.
+    link: đích của ln, chỉ xét thư mục chứa nó (không đi theo symlink cũ cùng tên)."""
+    if not path or re.search(r"[$`*?{}]", path) or not re.search(r"\w", path.replace("_", "")):
+        return None
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path):
+        if not cwd:
+            return None
+        path = os.path.join(cwd, path)
+    path = path.rstrip("/") or "/"
+    real = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)) if link else os.path.realpath(path)
+    return None if any(real == r or real.startswith(r + "/") for r in ROOTS) else os.path.basename(path) or path
+
+
+def bash_misplaced(cmd, cwd):
+    """File mà lệnh ghi ra ngoài chỗ được phép: >, >>, tee, touch, cp, mv, ln, sed -i, curl -o, và đích viết thẳng trong script."""
+    head, bodies = split_heredocs(cmd)
+    # Chỉ giữ chữ trong nháy khi nó là đường dẫn: điều kiện của awk, jq ('$1>5') không phải lệnh ghi file
+    def unquote(m):
+        s = m.group(0)[1:-1]
+        if re.search(r"(?:>|\b(?:touch|tee)\s(?:\s*-\w+\s)*)\s*$", head[:m.start()]):
+            s = re.sub(r"\s", "_", s)  # tên file có dấu cách
+        return s if PLAIN_PATH.fullmatch(s) else " _ "
+
+    plain = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", unquote, head)
+    names = {"HOME": os.path.expanduser("~"), "HQ": HQ, "TMPDIR": os.environ.get("TMPDIR") or "/tmp"}
+
+    def fill(word):
+        return re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: names.get(m.group(1) or m.group(2)) or m.group(0), word)
+
+    for seg in re.split(r"&&|\|\||[;|\n()]", plain):
+        seg = re.sub(r"(?:^|\s)#.*", "", seg).strip()
+        outs = [t for t in re.findall(r"(?<![-=<>\d&])(?:\d|&)?>>?\|?\s*([^\s;&|<>()]+)", seg) if not re.fullmatch(r"[\d.]+|_", t)]
+        w = re.sub(r"(?:\d|&)?>>?\|?\s*\S+|<\s*\S+", " ", seg).split()
+        while w and (re.fullmatch(r"\w+=\S*", w[0]) or w[0] in ("export", "local", "then", "do", "else", "{", "sudo", "env", "command", "time")):
+            m = re.fullmatch(r"(\w+)=(\S*)", w.pop(0))
+            if m:
+                names[m.group(1)] = fill(m.group(2)) if "$(" not in seg and "`" not in seg else None
+        verb, args = (os.path.basename(w[0]), [x for x in w[1:] if not x.startswith("-") and x != "_"]) if w else ("", [])
+        if verb == "cd":
+            to = os.path.expanduser(fill(args[0])) if args else names["HOME"]
+            cwd = None if "$" in to or not (cwd or os.path.isabs(to)) else os.path.join(cwd or "/", to)
+        elif verb in ("tee", "touch"):
+            outs += args
+        elif verb in ("cp", "mv", "ln", "rsync", "install") and len(args) > 1:
+            outs.append(args[-1])
+        elif verb in ("sed", "gsed", "perl") and any(re.match(r"-[a-zA-Z0-9]*i", x) for x in w[1:]):
+            outs += args[-1:]
+        elif verb == "curl":
+            outs += [w[i + 1] for i, x in enumerate(w[:-1]) if x in ("-o", "--output")]
+        for t in outs:
+            bad = misplaced(fill(t), cwd, verb == "ln")
+            if bad:
+                return "ghi " + bad
+    for script in [b for h, b in bodies if INTERP.search(h)] + inline_scripts(head):
+        for t in LIT_TARGET.findall(script):
+            bad = misplaced(next(x for x in t if x), cwd)
+            if bad:
+                return "ghi " + bad
+    return None
+
+
+def inline_scripts(head):
+    """Script viết thẳng trong lệnh: python -c '...', node -e "..."."""
+    return [m.group(1) or m.group(2) or "" for m in re.finditer(
+        r"(?:python[\d.]*|node|deno|bun|perl|ruby)\s+(?:-\w+\s+)*?-(?:c|e|p)\s+(?:'([^']*)'|\"((?:\\.|[^\"\\])*)\")", head)]
 
 
 def split_heredocs(cmd):
@@ -101,8 +182,7 @@ def bash_reason(cmd):
             if hit:
                 return "sửa file " + hit.rsplit("/", 1)[-1]
     scripts = [b for h, b in bodies if INTERP.search(h)]
-    scripts += [m.group(1) or m.group(2) for m in re.finditer(
-        r"(?:python[\d.]*|node|deno|bun|perl|ruby)\s+(?:-\w+\s+)*?-(?:c|e|p)\s+(?:'([^']*)'|\"((?:\\.|[^\"\\])*)\")", head)]
+    scripts += inline_scripts(head)
     for s in scripts:
         n = len(WRITES.findall(s))
         if not n:
@@ -147,6 +227,15 @@ def reason(tool, inp):
     return None
 
 
+def place_reason(tool, inp, cwd):
+    if tool == "Bash":
+        return bash_misplaced(str(inp.get("command") or ""), cwd)
+    if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        bad = misplaced(str(inp.get("file_path") or inp.get("notebook_path") or ""), cwd)
+        return "ghi " + bad if bad else None
+    return None
+
+
 def main():
     if sys.argv[1:] == ["text"]:
         what = text_reason(sys.stdin.read())
@@ -155,11 +244,13 @@ def main():
         return 2 if what else 0
     try:
         data = json.load(sys.stdin)
-        what = reason(data.get("tool_name"), data.get("tool_input") or {})
+        tool, inp = data.get("tool_name"), data.get("tool_input") or {}
+        what = reason(tool, inp)
+        where = None if what else place_reason(tool, inp, data.get("cwd"))
     except Exception:
         return 0
-    if what:
-        print(MSG.format(what=what), file=sys.stderr)
+    if what or where:
+        print(MSG.format(what=what) if what else MSG_PLACE.format(what=where), file=sys.stderr)
         return 2
     return 0
 

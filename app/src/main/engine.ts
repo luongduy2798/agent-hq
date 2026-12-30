@@ -10,7 +10,7 @@ export interface EngineManifest {
 }
 const STAMP = ".engine.json";
 /** Của người dùng: bản cập nhật không bao giờ ghi vào, dù file kê khai có nhắc tới. */
-const KEEP = /^(config\.env|discord\.conf|projects\.conf|groups\.conf|(state|logs|worktrees|plans)(\/|$))/;
+const KEEP = /^(config\.env|projects\.conf|groups\.conf|(state|logs|worktrees|plans)(\/|$))/;
 const readJson = <T>(file: string): T | null => {
   try {
     return JSON.parse(readFileSync(file, "utf8")) as T;

@@ -34,9 +34,9 @@ Tự quyết được thì quyết, không đẩy lên người dùng cho chắc
 - thay đổi phạm vi lớn, hoặc đã tự xử lý hai lần mà vẫn kẹt
 
 ```
-ahq escalate <ID> "Tóm tắt vấn đề. Phương án A: ... Phương án B: ... Đề xuất: ..."
+ahq escalate <ID>
 ```
-Lệnh báo là chưa cài Telegram thì hỏi ngay trong khung chat, kèm công cụ PushNotification.
+Lệnh này chỉ ghi lên board là task đang chờ người dùng. Việc báo là của bạn: hỏi ngay trong khung chat (vấn đề, các phương án, đề xuất, câu cần chốt), rồi gọi công cụ PushNotification một dòng để điện thoại họ hiện thông báo.
 
 Khi người dùng trả lời, chuyển cho worker: `ahq answer <ID> "<quyết định của người dùng>"`.
 

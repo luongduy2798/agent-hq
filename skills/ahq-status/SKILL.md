@@ -8,7 +8,7 @@ description: Báo cáo tình hình hệ thống agent-hq của dự án - task �
 1. Thu thập:
    ```
    ahq list                       # task đang mở của dự án (planner nhóm: của mọi dự án trong nhóm)
-   tmux -L ahq-workers list-windows -t workers  # worker đang chạy (cửa sổ T-<số>)
+   tmux -L ahq-workers list-windows -t workers  # worker đang chạy (cửa sổ mang mã task)
    cat "$(ahq plan)"              # epic đang chạy
    ahq epics                      # tiến độ từng epic
    ```
@@ -18,7 +18,7 @@ description: Báo cáo tình hình hệ thống agent-hq của dự án - task �
    3. **Lỗi hoặc kẹt:** task Failed, task In progress mà không có cửa sổ worker.
    4. **Tiến độ epic:** số task Done / tổng.
 3. Xử lý những việc tự xử lý được:
-   - **Failed:** đọc `$HQ/logs/T-<số>.log` và `.err`. Lỗi môi trường thì `ahq status <ID> Ready`. Spec chưa rõ thì `ahq update <ID> --spec "..."` rồi Ready. Quá khó thì `ahq answer <ID> "..." --model opus --effort high`.
+   - **Failed:** đọc `$HQ/logs/<mã task>.log` và `.err`. Lỗi môi trường thì `ahq status <ID> Ready`. Spec chưa rõ thì `ahq update <ID> --spec "..."` rồi Ready. Quá khó thì `ahq answer <ID> "..." --model opus --effort high`.
    - **In progress mà không có worker** (ví dụ sau khi khởi động lại máy): có session_id thì `ahq status <ID> Resume`, không có thì `ahq status <ID> Ready`.
    - **Needs approval chưa xử lý:** dùng skill ahq-answer.
    - **Worker treo** (log đứng im) hoặc làm lan man: `ahq restart <ID> "chốt phần nào, bỏ phần nào"`.

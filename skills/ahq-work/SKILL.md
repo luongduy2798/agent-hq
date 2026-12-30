@@ -20,7 +20,7 @@ Lệnh quản lý task: `ahq`. `$AHQ_TASK_ID` là ID task của bạn.
    - **NHANH** (đang phát triển, ưu tiên tốc độ): không chạy test, lint, build hay typecheck, không viết test mới, không cài công cụ hay dựng database, không chụp màn hình. Chỉ đọc lại diff của mình cho chắc không sót lỗi rõ ràng. Tóm tắt khi báo xong ghi "chưa chạy test". Chế độ này đè lên mọi yêu cầu chạy test, lint, build, dựng database hay docker ghi trong mô tả task. Ngoại lệ duy nhất: spec có dòng `Bắt buộc kiểm tra: <lệnh>` thì chạy đúng lệnh đó.
    - **Nhìn hình** (đầu prompt có dòng `Nhìn hình`): tự xem kết quả bằng mắt và chỉnh tới khi đúng, không chờ planner vẽ hay viết CSS hộ.
      1. Dựng trang chỉ gồm màn cần xem với dữ liệu giả, trong thư mục tạm (không commit); hoặc chạy dev server ở cổng riêng, không dùng cổng mặc định. `node_modules` có thể là liên kết tới repo chính nên đặt cache của công cụ (vd `cacheDir` của vite) ra thư mục tạm.
-     2. Chụp bằng trình duyệt headless có sẵn trên máy (macOS: `~/Library/Caches/ms-playwright`), không cài thêm. Mỗi lúc chỉ mở một trình duyệt.
+     2. Chụp bằng trình duyệt headless có sẵn trên máy (macOS: `~/Library/Caches/ms-playwright`, Linux: `~/.cache/ms-playwright`), không cài thêm. Mỗi lúc chỉ mở một trình duyệt.
      3. Thu nhỏ rồi mới đọc (`sips -Z 800 <ảnh>`), gộp nhiều trạng thái vào một ảnh khi được: mỗi ảnh nằm lại trong ngữ cảnh và tốn token ở mọi lượt sau. So với ảnh mẫu trong spec, sửa, chụp lại. Khoảng 6 vòng mà vẫn lệch thì dừng, ghi rõ lệch chỗ nào.
      4. Lưu tối đa 4 ảnh cuối vào thư mục ghi ở đầu prompt, tên file nói rõ màn và trạng thái; ghi đường dẫn trong tóm tắt.
      5. Tắt dev server, trình duyệt bạn đã mở (đúng tiến trình của bạn), xoá trang tạm.

@@ -42,6 +42,7 @@ type Task = {
   /** Model thật lần chạy gần nhất (claude-sonnet-5-5, gpt-6.2-sol...). */
   run_model: string;
   blocked_by: number[];
+  blocked_by_keys: string[];
   deps_done: boolean;
   created_at: string;
   updated_at: string;
@@ -277,8 +278,8 @@ function Card({
   byId: Map<number, Task>;
   onOpen: () => void;
 }) {
-  const waitingOn = task.blocked_by.filter(
-    (id) => byId.get(id)?.status !== "Done",
+  const waitingOn = task.blocked_by_keys.filter(
+    (_, i) => byId.get(task.blocked_by[i])?.status !== "Done",
   );
   return (
     <article
@@ -302,9 +303,9 @@ function Card({
         <div className="card-question">❓ {task.question}</div>
       )}
       <div className="card-meta">
-        {waitingOn.map((id) => (
-          <span key={id} className="chip">
-            chờ T-{id}
+        {waitingOn.map((key) => (
+          <span key={key} className="chip">
+            chờ {key}
           </span>
         ))}
         {task.epic && <span className="chip epic">{task.epic}</span>}
@@ -419,7 +420,7 @@ const toDraft = (task: Task): Draft => ({
   effort: task.effort,
   autonomy: task.autonomy,
   pr: task.pr,
-  blocked_by: task.blocked_by.map((id) => `T-${id}`).join(", "),
+  blocked_by: task.blocked_by_keys.join(", "),
 });
 
 function Drawer({
@@ -523,7 +524,7 @@ function Drawer({
           >
             <h3>
               Câu hỏi của worker <small>{ago(task.question_at)}</small>
-              {task.escalated && <span className="chip">đã báo Telegram</span>}
+              {task.escalated && <span className="chip">đang chờ bạn</span>}
             </h3>
             <p className="pre">{task.question}</p>
             {task.answer && (
@@ -663,7 +664,7 @@ function Drawer({
           <label>
             Chờ task (Blocked by)
             <input
-              placeholder="T-3, T-5"
+              placeholder="TK-3, TK-5"
               value={draft.blocked_by}
               onChange={set("blocked_by")}
             />
@@ -810,6 +811,8 @@ interface DispatcherState {
   last_run_at: string | null;
   last_trigger: string | null;
   paused: boolean;
+  /** Board bản cũ chưa có. */
+  alerts?: string[];
   last_scheduled_at: string | null;
   next_at: string | null;
   recent: { at: string; trigger: string }[];
@@ -859,12 +862,12 @@ function DispatcherStatus({
     text = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
   }
   const title = [
-    `Dispatcher trên máy Mac nhận task Ready/Resume theo lịch mỗi ${state.interval} giây.`,
+    `Cứ ${state.interval % 60 ? `${state.interval} giây` : `${state.interval / 60} phút`}, máy chạy Agent HQ mở worker cho task chưa có ai làm (Ready, Resume).`,
     state.paused
-      ? "Đang tạm dừng trên máy Mac (Stop): không giao task mới cho tới khi bấm Start trong app."
-      : "Số đếm là thời gian tới lượt chạy tiếp. Task kéo trên web sẽ chạy ở lượt đó; trong app Mac có nút chạy ngay.",
+      ? "Đang tạm dừng: không chạy task mới cho tới khi bấm Start trong app."
+      : "Số đếm là lượt tới. Không muốn chờ thì mở app Agent HQ, bấm nút tam giác cạnh số đếm.",
     ...(late
-      ? ["Đã quá giờ mà chưa thấy lượt mới: máy Mac có thể đang tắt, ngủ, hoặc dispatcher đã dừng."]
+      ? ["Đã quá giờ mà chưa thấy lượt mới: máy chạy Agent HQ có thể đang tắt, đang ngủ, hoặc hệ thống đã dừng."]
       : []),
     "",
     "Các lượt gần đây:",
@@ -893,7 +896,7 @@ function DispatcherStatus({
         } as React.CSSProperties
       }
     >
-      <span className="dispatcher-label">Dispatcher</span>
+      <span className="dispatcher-label">Chạy task</span>
       <span className="dispatcher-count">{running ? "đang chạy…" : text}</span>
     </span>
   );
@@ -905,8 +908,8 @@ function DispatcherStatus({
         className="icon-btn"
         disabled={running || state.paused}
         onClick={() => void runNow()}
-        title="Chạy dispatcher ngay trên máy Mac"
-        aria-label="Chạy dispatcher ngay"
+        title="Chạy task ngay, không chờ lượt tới"
+        aria-label="Chạy task ngay"
       >
         <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M5 3l8 5-8 5z" fill="currentColor" />
@@ -1095,7 +1098,7 @@ function Board({ onLogout }: { onLogout: () => void }) {
             </svg>
             <input
               type="search"
-              placeholder="Tìm T-12, tên, epic…"
+              placeholder="Tìm TK-12, tên, epic…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               aria-label="Tìm task"
@@ -1147,6 +1150,13 @@ function Board({ onLogout }: { onLogout: () => void }) {
           </button>
         </div>
       </header>
+      {!!dispatcher?.alerts?.length && (
+        <div className="alerts" role="alert">
+          {dispatcher.alerts.map((text) => (
+            <p key={text}>{text}</p>
+          ))}
+        </div>
+      )}
       <main className="board">
         {[...BOARD, ...(showClosed ? CLOSED : [])].map((status) => (
           <Column

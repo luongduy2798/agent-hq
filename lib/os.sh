@@ -62,7 +62,7 @@ else
   svc_start() { systemctl --user start "$AHQ_UNIT-$1.service" 2>/dev/null; }
   svc_restart() { systemctl --user restart "$AHQ_UNIT-$1.service" 2>/dev/null; }
   svc_unload() { systemctl --user disable --now "$(_unit "$1")" "$AHQ_UNIT-$1.service" >/dev/null 2>&1; }
-  svc_remove() { svc_unload "$1"; rm -f "$HOME/.config/systemd/user/$AHQ_UNIT-$1."{service,timer}; systemctl --user daemon-reload 2>/dev/null; }
+  svc_remove() { svc_unload "$1"; rm -f "$HOME/.config/systemd/user/$AHQ_UNIT-$1."{service,timer}; systemctl --user daemon-reload 2>/dev/null; systemctl --user reset-failed "$AHQ_UNIT-$1.service" 2>/dev/null; }
   _svc_write() {
     local name="$1" every="$2" keep="$3" out="$4" a; shift 4
     printf '[Unit]\nDescription=Agent HQ: %s\n\n[Service]\nEnvironment=LANG=C.UTF-8\nExecStart=' "$name"

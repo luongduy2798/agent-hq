@@ -12,11 +12,12 @@ import {
   shell,
   systemPreferences,
 } from "electron";
-import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync, statfsSync } from "node:fs";
+import { existsSync, closeSync, openSync, readFileSync, readSync, readdirSync, statSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import type { Action, BoardSummary, Bounds, ClaudeUsage, TaskBrief } from "../shared/types";
 import { spawn } from "node:child_process";
 import { childEnv, hqDir, readConfig } from "./hq";
+import { command } from "./wsl";
 
 // ---------- Embedded board ----------
 // The board refuses iframes (X-Frame-Options DENY), so it runs in its own view
@@ -165,13 +166,16 @@ async function entryUrl() {
     return url;
   }
 }
+let retry: NodeJS.Timeout | undefined;
 async function load() {
+  clearTimeout(retry);
   const url = boardUrl();
   loadedUrl = url;
   const entry = await entryUrl();
   if (loadedUrl === url)
-    view?.webContents.loadURL(entry).catch(() => {
-      /* shown as the board's own error page */
+    view?.webContents.loadURL(entry).catch((error) => {
+      // Board chưa lên (vừa bật máy, vừa cập nhật) hoặc mất mạng: tự mở lại, không để trang trắng
+      if ((error as { code?: string }).code !== "ERR_ABORTED" && loadedUrl === url) retry = setTimeout(() => void load(), 3000);
     });
 }
 
@@ -238,11 +242,26 @@ export async function fetchTasks(): Promise<TaskBrief[]> {
   return tasks;
 }
 
+export async function fetchPrefixes(extra = ""): Promise<Record<string, string> | null> {
+  const { AHQ_URL, AHQ_TOKEN } = readConfig();
+  if (!AHQ_URL || !AHQ_TOKEN) return null;
+  try {
+    const response = await fetch(`${AHQ_URL.replace(/\/$/, "")}/api/prefixes?for=${encodeURIComponent(extra)}`, {
+      headers: { Authorization: `Bearer ${AHQ_TOKEN}`, "X-AHQ-Actor": "app" },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return null;
+    return Object.fromEntries(((await response.json()) as { planner: string; prefix: string }[]).map((p) => [p.planner, p.prefix]));
+  } catch {
+    return null;
+  }
+}
+
 let lastSummary: BoardSummary | null = null;
 let seen: Set<string> | null = null;
 let tray: Tray | null = null;
 
-// Usage Claude của cả tài khoản: worker Claude chạy stream-json ghi dòng rate_limit_event vào logs/T-*.jsonl.
+// Usage Claude của cả tài khoản: worker Claude chạy stream-json ghi dòng rate_limit_event vào logs/<mã task>.jsonl.
 // Chỉ đọc file trên máy, không gọi Claude nên không tốn token. Lấy dòng cuối trong vài log mới nhất.
 function tailText(file: string, bytes: number): string {
   const size = statSync(file).size;
@@ -262,11 +281,13 @@ function refreshUsage(hq: string) {
   if (Date.now() - usageAsked < 5 * 60 * 1000) return;
   usageAsked = Date.now();
   try {
-    spawn("/bin/bash", [join(hq, "bin/ahq"), "usage", "--refresh"], {
-      cwd: hq,
-      env: childEnv(),
+    const cmd = command("/bin/bash", [join(hq, "bin/ahq"), "usage", "--refresh"], hq, childEnv());
+    spawn(cmd.file, cmd.args, {
+      cwd: cmd.cwd,
+      env: cmd.env,
       detached: true,
       stdio: "ignore",
+      windowsHide: true,
     }).unref();
   } catch {
     // thử lại ở lượt sau
@@ -328,7 +349,18 @@ function readClaudeUsage(): ClaudeUsage | undefined {
 }
 
 export async function fetchSummary(): Promise<BoardSummary> {
-  return { ...(await fetchBoardSummary()), usage: readClaudeUsage(), disk: readDisk() };
+  return { ...(await fetchBoardSummary()), usage: readClaudeUsage(), disk: readDisk(), loggedOut: existsSync(join(hqDir(), "state/claude-logout")), alerts: readAlerts() };
+}
+
+function readAlerts(): BoardSummary["alerts"] {
+  const dir = join(hqDir(), "state/alerts");
+  try {
+    return readdirSync(dir)
+      .filter((key) => !key.startsWith("."))
+      .map((key) => ({ key, text: readFileSync(join(dir, key), "utf8").trim() }));
+  } catch {
+    return [];
+  }
 }
 
 /** Dung lượng trống của ổ chứa agent-hq (worktree, node_modules, build của worker đều nằm ở đây). Ngưỡng low khớp
@@ -377,9 +409,11 @@ interface PollerHooks {
 }
 
 export function startPoller(hooks: PollerHooks) {
-  tray = new Tray(nativeImage.createEmpty());
+  // macOS hiện chữ AHQ trên thanh menu; Windows, Linux không hiện chữ nên phải có hình
+  tray = new Tray(process.platform === "darwin" ? nativeImage.createEmpty() : appIcon().resize({ width: 32, height: 32, quality: "best" }));
   tray.setTitle("AHQ");
   tray.setToolTip("Agent HQ");
+  if (process.platform !== "darwin") tray.on("click", () => hooks.show("board"));
   updateTray(hooks);
   const tick = async () => {
     const summary = await fetchSummary();
@@ -394,6 +428,7 @@ export function startPoller(hooks: PollerHooks) {
 }
 
 export const currentSummary = () => lastSummary;
+export const appIcon = () => nativeImage.createFromPath(join(__dirname, "icon.png"));
 
 const gb = (mb: number) => (Math.floor(mb / 102.4) / 10).toLocaleString("vi-VN");
 
@@ -401,6 +436,7 @@ function notifyNew(summary: BoardSummary, hooks: PollerHooks) {
   const items = [
     ...summary.needs.map((t) => ({ id: `q:${t.key}:${t.question}`, title: `${t.key} cần trả lời`, body: `${t.name}\n${t.question}` })),
     ...summary.failed.map((t) => ({ id: `f:${t.key}`, title: `${t.key} lỗi`, body: t.name })),
+    ...(summary.alerts ?? []).map((a) => ({ id: `a:${a.key}`, title: "Agent HQ cần bạn", body: a.text })),
     ...(summary.disk?.low
       ? [
           {
@@ -448,7 +484,7 @@ function updateTray(hooks: PollerHooks) {
         : []),
       { type: "separator" },
       { label: "Start (tmux + planner)", click: () => hooks.action("start") },
-      { label: "Chạy dispatcher ngay", click: () => hooks.action("dispatch") },
+      { label: "Chạy task ngay", click: () => hooks.action("dispatch") },
       { label: "Stop", click: () => hooks.action("stop") },
       { type: "separator" },
       { label: "Thoát", role: "quit" },

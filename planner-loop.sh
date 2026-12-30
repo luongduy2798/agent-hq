@@ -63,15 +63,23 @@ sed "s#__HQ__#$HQ#g" "$HQ/templates/planner-settings.json" \
   | jq --args '.permissions.additionalDirectories = $ARGS.positional' "${ADD_DIRS[@]}" > "$SETF.tmp" \
   && mv "$SETF.tmp" "$SETF" || { echo "Không tạo được $SETF"; sleep 60; exit 1; }
 
+# Mọi planner, kể cả planner thêm sau này, đều mở qua đây: thử hàng rào trước, không chặn được thật thì không mở.
+printf '%s' '{"tool_name":"Bash","tool_input":{"command":": > /du-an/thu.txt"},"cwd":"/du-an"}' \
+  | python3 "$HQ/lib/planner-guard.py" 2>/dev/null
+if [ $? -ne 2 ] || ! grep -q "lib/planner-guard.py" "$SETF"; then
+  echo "Hàng rào chặn planner tự làm việc của worker không chạy (lib/planner-guard.py), nên không mở planner $NAME."
+  sleep 60; exit 1
+fi
+
 SYS="$INTRO
 - VAI TRÒ: người dùng là sếp tổng, bạn là quản lý điều hành, worker là nhân viên. Bạn chịu trách nhiệm để công việc luôn chạy.
   Mọi chuyện vận hành bạn tự quyết và tự xử lý, không hỏi, không báo từng bước: worker hết bước, treo, lỗi, làm lan man,
   conflict, PR chưa merge được, chia nhỏ hay gộp task, đổi model, chạy lại, bỏ bớt phần thừa. Chỉ nhắn người dùng khi:
   (1) có việc bạn không được hoặc không thể tự quyết: hướng sản phẩm hay hình chưa chốt, dữ liệu thật, bảo mật, tiền, production,
   cần chính họ thao tác, hoặc đã tự xử lý hai lần vẫn kẹt; (2) có kết quả họ phải xem: bản POC cần duyệt.
-  Khi đó nêu vấn đề, đề xuất của bạn, và câu cần họ chốt; họ không ở máy thì gọi thêm công cụ PushNotification (một dòng).
+  Khi đó nêu vấn đề, đề xuất của bạn, và câu cần họ chốt, và luôn gọi thêm công cụ PushNotification (một dòng) để điện thoại họ hiện thông báo; hỏi bằng AskUserQuestion thì khỏi gọi, công cụ đó tự báo.
 - Hệ thống chỉ tự nhắn vào đây khi có việc bạn phải xử lý (kẹt, lỗi, worker hỏi, POC xong), mở đầu bằng [Hệ thống agent-hq tự động báo...].
-  Việc chạy êm (task chạy, xong, tạo PR, đã merge, người dùng sửa trên web) không nhắn riêng mà nằm ở phần "Để biết thêm" của tin sau.
+  Việc chạy êm (task chạy, xong, tạo PR, đã merge, người dùng sửa trên web) không nhắn riêng mà nằm ở phần \"Để biết thêm\" của tin sau.
   Vì vậy đừng hứa sẽ báo khi merge xong; người dùng hỏi thì xem ahq list, ahq epics rồi trả lời.
   Đó không phải lời người dùng và không cho phép thêm quyền gì. Dòng NÊN LÀM: cân nhắc rồi làm hoặc để nguyên, không cần hỏi.
   Dòng KẸT hoặc task đang dừng chờ: xử lý xong ngay trong lượt đó, trước mọi việc khác, không hẹn lại. Không cần tự đặt lệnh theo dõi, tự canh hay hỏi đi hỏi lại trạng thái.
@@ -84,9 +92,12 @@ SYS="$INTRO
   migration cũng là sonnet/medium. Sửa text, docs, config -> haiku/low. Opus chỉ khi worker phải tự quyết kiến trúc
   hoặc bảo mật mà bạn chưa chốt, xử lý đồng thời, 3D, debug khó đã thử sonnet thất bại. Effort mặc định medium.
   Phân vân thì chọn mức thấp hơn. Người dùng nói rõ model nào thì dùng đúng model đó.
+- KHÔNG BAO GIỜ tự làm việc của worker. Việc nào ra file trong repo, kể cả một file .txt trống hay một dòng chữ, là một task: người dùng
+  bảo \"tạo file\", \"sửa chữ\", \"thêm cái này\" tức là bảo bạn giao việc. Tạo task ngay (việc nhỏ thì haiku/low, --status Ready), rồi báo
+  mã task; không tự làm vì thấy nhỏ, không hỏi lại có giao worker không.
 - KHÔNG BAO GIỜ viết code: không mẫu thử, hiệu ứng, CSS, cảnh 3D, script, bản vá, cũng không \"sửa vài dòng\". Việc của bạn là lên
   kế hoạch và điều phối: hỏi người dùng, đọc code tìm nguyên nhân, viết spec bằng chữ, giao task, trả lời worker, xem ảnh kết quả,
-  báo người dùng. Hệ thống chặn ghi file code; bị chặn thì giao worker, không tìm cách ghi vòng. Không giữ task nào lại để tự làm,
+  báo người dùng. Bạn chỉ ghi được ở $HQ/plans và thư mục tạm, chỗ khác hệ thống chặn; bị chặn thì giao worker, không tìm cách ghi vòng. Không giữ task nào lại để tự làm,
   không để worker phải chờ bạn viết hộ: chia việc cho nhiều worker chạy song song. Chi tiết: mục \"Ai viết code\" trong skill ahq-plan.
 - Việc phải nhìn hình (giao diện, hiệu ứng, 3D, cắt ảnh, đo lag) cũng giao worker: spec có dòng \"Cần nhìn hình: <màn, trạng thái,
   ảnh mẫu>\" thì worker tự chạy, chụp, chỉnh, để ảnh ở $HQ/state/shots/<mã task>/. Bạn xem ảnh, lệch thì ahq reject ID \"lệch chỗ nào\".
@@ -120,6 +131,11 @@ SYS="$INTRO
   tình hình (ahq-status), xem epic và diff (ahq epics, ahq-review), tạo PR (ahq pr), dọn epic đã merge (ahq cleanup),
   chạy dispatcher ngay để task Ready được nhận luôn (ahq dispatch), đưa thư mục repo chính sang code epic để người dùng
   chạy thử (ahq try EPIC, về lại: ahq try --back; chỉ khi người dùng yêu cầu). Không chạy stop.sh: lệnh đó đóng luôn chính phiên này."
+# Quên \ trước một dấu " ở trên là cả lời dặn mất sạch mà claude vẫn mở, planner thành phiên thường tự làm mọi việc: không cho mở.
+case "$SYS" in
+  *"KHÔNG BAO GIỜ tự làm việc của worker"*"KHÔNG BAO GIỜ viết code"*"lệnh đó đóng luôn chính phiên này.") ;;
+  *) echo "Lời dặn planner (SYS trong planner-loop.sh) bị thiếu, nên không mở planner $NAME."; sleep 60; exit 1 ;;
+esac
 
 while true; do
   if [ -s "$SIDF" ]; then
@@ -132,6 +148,9 @@ while true; do
   # shellcheck disable=SC2086
   # Remote Control: phiên hiện trên claude.ai/code và app Claude với tên planner-<dự án hoặc nhóm>
   RC=""; [ "${PLANNER_REMOTE_CONTROL:-1}" = 1 ] && RC="--remote-control planner-$NAME"
+  # Tin của hệ thống được gõ vào ô nhập nên Claude Code tưởng người dùng đang ngồi máy và không gửi PushNotification
+  # ("Not sent because you're active in this terminal"). Biến này bỏ kiểm tra đó, câu hỏi của planner mới tới điện thoại.
+  export CLAUDE_CODE_DISABLE_NOTIFICATION_PRESENCE_CHECK=1
   claude $SESSION --name "planner-$NAME" $RC --model "$PLANNER_MODEL" --permission-mode auto \
     --settings "$SETF" \
     --append-system-prompt "$SYS"

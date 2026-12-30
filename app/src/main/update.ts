@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { closeSync, openSync, readFileSync } from "node:fs";
 import type { UpdateState } from "../shared/types";
+import { childEnv } from "./hq";
 
 const REPO = process.env.AGENT_HQ_REPOSITORY || "luongduy2798/agent-hq";
 const EVERY = 6 * 60 * 60 * 1000;
@@ -52,6 +53,7 @@ export function createUpdater(current: string, log: string, changed: (state: Upd
           : spawn("/bin/sh", ["-c", `set -e; f=$(mktemp); curl -fsSL ${base}/install.sh -o "$f"; sh "$f"; rm -f "$f"`], {
               detached: true,
               stdio: ["ignore", out, out],
+              env: childEnv(),
             });
       closeSync(out);
       const failed = () => {

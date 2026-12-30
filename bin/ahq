@@ -32,10 +32,11 @@ ahq projects                            Liệt kê dự án (projects.conf)
 ahq sync-projects                       Đẩy danh sách dự án và nhóm dự án lên board
 ahq groups                              Liệt kê nhóm dự án (groups.conf: nhiều repo dùng chung một planner)
 ahq planners                            Mở/đóng cửa sổ planner cho khớp dự án và nhóm (sau khi sửa projects.conf, groups.conf)
+ahq prefix [PLANNER CHỮ]                Xem hoặc đổi tiền tố mã task của planner (RED thì task mới là RED-1, RED-2...)
 ahq checks                              Chế độ kiểm tra của worker (WORKER_CHECKS: fast|full), worker Claude có đang tạm dừng vì hết giới hạn không
 ahq plan [--project P | --group G]      In đường dẫn file kế hoạch (tạo nếu chưa có). Dự án trong nhóm dùng file của nhóm
 ahq list [--project P | --all] [STATUS] Task đang mở của dự án hiện tại, hoặc của cả nhóm (--all: mọi dự án)
-ahq show ID                             Chi tiết task (ID: 12 hoặc T-12)
+ahq show ID                             Chi tiết task (ID: mã task, vd RED-12; task cũ T-12)
 ahq add --name "..." --spec "..." [--project P] [--epic epic/x] [--area "..."]
        [--blocked-by ID,ID] [--model haiku|sonnet|opus|codex|codex/<model>] [--effort low|medium|high|xhigh|max|ultra]
        [--autonomy Auto|"Ask first"] [--status Backlog|Waiting|Ready]
@@ -48,7 +49,7 @@ ahq status ID STATUS                    Đổi trạng thái
 ahq ask ID "câu hỏi"                    (worker) Ghi câu hỏi, chuyển Needs approval
 ahq answer ID "trả lời" [--model m] [--effort e]
                                        (planner) Trả lời, chuyển Resume; có thể nâng model/effort
-ahq escalate ID "tin nhắn"              (planner) Việc không tự quyết được: báo người dùng (Telegram; chưa cài thì nhắn trong khung chat)
+ahq escalate ID                         (planner) Ghi task là đang chờ người dùng; planner hỏi họ trong khung chat, kèm PushNotification
 ahq restart ID "lời dặn"                (planner) Worker treo hoặc làm lan man: dừng worker, chạy tiếp cùng phiên với lời dặn mới
 ahq finish ID "tóm tắt"                 (worker) Dev xong: chuyển Review, rồi được tự ghép vào epic trên máy -> Done
 ahq merge ID                            Ghép lại nhánh task vào epic trên máy (sau khi sửa tay conflict)
@@ -88,12 +89,6 @@ ahq models [--refresh] [--sync]         JSON model trên máy: danh sách Codex 
                                        ngắn, chế độ --bare); --sync gửi lên board để web hiển thị và cho chọn.
                                        Task chọn model codex/<slug> thì worker Codex chạy model đó
 ahq dispatch                            Chạy dispatcher ngay (giao task Ready/Resume, không chờ lượt 2 phút)
-ahq notify "tin nhắn"                   Gửi Telegram cho người dùng
-ahq discord say "tin" [--reply ID] [--to TÊN]
-                                       (planner) Nhắn lên kênh Discord của planner; --reply: trả lời trong luồng của tin đó
-ahq discord read ID | who              (planner) Đọc đủ tin và luồng | người và bot trong server
-ahq discord follow ID --project P --epic E | --task T-n
-                                       (planner) Việc xong thì hệ thống tự báo vào luồng của tin đó
 ahq open                                In địa chỉ web của board
 
 Dự án hiện tại = biến AHQ_PROJECT, hoặc dự án duy nhất trong projects.conf.
@@ -390,15 +385,15 @@ refresh_prs() {
 print_rows() { # stdin: JSON array các task
   local f w='{}'
   # Task phụ thuộc đã Done nhưng epic của nó chưa merge (dispatcher ghi state/<task>.waitmerge)
-  for f in "$HQ"/state/T-*.waitmerge; do
+  for f in "$HQ"/state/*.waitmerge; do
     [ -f "$f" ] && w=$(printf '%s' "$w" | jq -c --arg k "$(basename "$f" .waitmerge)" --arg v "$(cat "$f")" '.[$k] = $v')
   done
   jq -r --argjson w "$w" '.[] | [
       .key, .status, (if .project == "" then "-" else .project end), .epic, .name,
-      (if .deps_done | not then (.blocked_by | map("T-" + tostring) | join(","))
+      (if .deps_done | not then (.blocked_by_keys // (.blocked_by | map("T-" + tostring)) | join(","))
        elif .status == "Waiting" and $w[.key] then $w[.key] + " merge" else "" end)
     ] | @tsv' \
-  | awk -F'\t' '{printf "%-7s %-15s %-10s %-22s %s", $1, $2, $3, $4, $5; if ($6!="") printf "  (chờ: %s)", $6; printf "\n"}'
+  | awk -F'\t' '{printf "%-9s %-15s %-10s %-22s %s", $1, $2, $3, $4, $5; if ($6!="") printf "  (chờ: %s)", $6; printf "\n"}'
 }
 
 # Đọc cờ cho add/update
@@ -595,6 +590,25 @@ case "$cmd" in
     fi
     echo "$f" ;;
 
+  prefix)
+    # Tiền tố mã task của từng planner. Board là nơi giữ, để hai planner không bao giờ trùng chữ.
+    if [ -z "$1" ]; then
+      out=$(api GET prefixes 2>/dev/null) || die "Board chưa có mã ngắn (bản cũ): task vẫn là T-<số>. Cập nhật board là dùng được."
+      printf '%s' "$out" | jq -r --arg p "$(planner_names)" '($p | split("\n")) as $p | .[] | select(.planner as $x | $p | index($x)) | "\(.prefix)\t\(.planner)"'
+      exit 0
+    fi
+    [ -n "$2" ] || die "Dùng: ahq prefix PLANNER CHỮ (vd: ahq prefix shop SHOP)"
+    planner_names | grep -qxF "$1" || die "Không có planner '$1' (có: $(planner_names | paste -sd' ' -))"
+    x=$(printf '%s' "$2" | LC_ALL=C tr 'a-z' 'A-Z')
+    f="$HQ/state/prefix-wait"
+    set_prefix "$1" "$x"; rc=$?
+    [ "$rc" = 1 ] && exit 1
+    left=$(awk -F'|' -v p="$1" '$1 != p' "$f" 2>/dev/null)
+    [ "$rc" = 0 ] || left="${left:+$left$'\n'}$1|$x"
+    if [ -n "$left" ]; then printf '%s\n' "$left" > "$f.tmp" && mv "$f.tmp" "$f"; else rm -f "$f"; fi
+    if [ "$rc" = 0 ]; then echo "Task mới của $1 sẽ là $x-<số>. Task cũ giữ nguyên mã."
+    else echo "Board chưa nhận được (bản cũ hoặc mất mạng). Đã ghi lại $x cho $1, hệ thống tự đặt khi board cập nhật xong."; fi ;;
+
   groups)
     groups_list | awk -F'|' '{printf "%-20s %s\n", $1, $2}'
     if [ -f "$HQ/groups.conf" ]; then
@@ -649,6 +663,7 @@ case "$cmd" in
     st="$STATUS_OPT"
     [ -n "$st" ] || { [ -n "$BLOCKED" ] && st="Waiting" || st="Ready"; }
     PROPS="$PROPS"$'\n'"$(kv status "$st")"
+    push_prefixes
     res=$(api POST tasks "$(props_json)") || exit 1
     echo "$(printf '%s' "$res" | prop key) project=$PROJ_OPT status=$st model=$(printf '%s' "$res" | prop model) effort=$(printf '%s' "$res" | prop effort)"
     kick ;;
@@ -686,21 +701,9 @@ case "$cmd" in
     update_task "$id" "$(props_json)" && echo "$(task_key "$id") -> Resume" && kick ;;
 
   escalate)
-    id="$1"; msg="$2"
-    task=$(get_task "$id") || exit 1
-    name=$(printf '%s' "$task" | prop name)
-    proj=$(printf '%s' "$task" | prop project)
-    q=$(printf '%s' "$task" | prop question)
-    tell_user "❓ [$proj] $(task_key "$id") $name
-$msg
-
-Câu hỏi của worker: $q
-
-Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), hoặc: ahq answer $(task_key "$id") \"...\""
-    sent=$?
+    id="$1"
     update_task "$id" "$(kvb escalated true)" || exit 1
-    if [ "$sent" = 0 ]; then echo "Đã báo người dùng."
-    else echo "Chưa cài Telegram nên người dùng CHƯA nhận được gì: hỏi họ ngay trong khung chat này, kèm PushNotification."; fi ;;
+    echo "$(task_key "$id") ghi là đang chờ người dùng. Hỏi họ ngay trong khung chat này (vấn đề, đề xuất, câu cần chốt), kèm công cụ PushNotification một dòng." ;;
 
   restart)
     [ -n "$2" ] || die "Dùng: ahq restart ID \"lời dặn cho worker\""
@@ -772,7 +775,7 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
              // (sort_by(.number) | last)
            | if . then {number, url, state, mergeable, mergeStateStatus, mergedAt} else null end) as $epr | {
           project: $p, epic: $ep,
-          tasks: [.[] | {key, name, status, model, effort}],
+          tasks: [.[] | {id, key, name, status, model, effort}],
           total: length,
           done: ([.[] | select(.status == "Done")] | length),
           open: ([.[] | select(.status != "Done" and .status != "Cancelled")] | length),
@@ -834,22 +837,21 @@ Trả lời: trên ${AHQ_URL:-board}, nhắn planner-$(planner_of "$proj"), ho�
     target="$1"; shift
     [ "$1" = "--project" ] && { AHQ_PROJECT="$2"; shift 2; }
     name=""
-    case "$target" in
-      [Tt]-[0-9]*|[0-9]*)
-        task=$(get_task "$target") || exit 1
-        require_project "$(printf '%s' "$task" | prop project)"
-        [ -z "$(printf '%s' "$task" | prop epic)" ] || die "Task thuộc $(printf '%s' "$task" | prop epic): PR tạo theo epic, dùng ahq pr <tên epic>"
-        head=$(printf '%s' "$task" | prop branch)
-        title="$(task_key "$target"): $(printf '%s' "$task" | prop name)"
-        tasks="[$task]" ;;
-      *)
-        require_project ""
-        name="${target#epic/}"; head="epic/$name"
-        git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$head" || die "Không có nhánh $head trên máy"
-        title="$head"
-        tasks=$(api GET "tasks?project=$(uri "$PROJECT")") || exit 1
-        tasks=$(printf '%s' "$tasks" | jq -c --arg e "$head" '[.[] | select(.epic == $e)]') ;;
-    esac
+    if is_task_id "$target"; then
+      task=$(get_task "$target") || exit 1
+      require_project "$(printf '%s' "$task" | prop project)"
+      [ -z "$(printf '%s' "$task" | prop epic)" ] || die "Task thuộc $(printf '%s' "$task" | prop epic): PR tạo theo epic, dùng ahq pr <tên epic>"
+      head=$(printf '%s' "$task" | prop branch)
+      title="$(printf '%s' "$task" | prop key): $(printf '%s' "$task" | prop name)"
+      tasks="[$task]"
+    else
+      require_project ""
+      name="${target#epic/}"; head="epic/$name"
+      git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$head" || die "Không có nhánh $head trên máy"
+      title="$head"
+      tasks=$(api GET "tasks?project=$(uri "$PROJECT")") || exit 1
+      tasks=$(printf '%s' "$tasks" | jq -c --arg e "$head" '[.[] | select(.epic == $e)]')
+    fi
     [ -n "$head" ] || die "Không rõ nhánh cần tạo PR"
     prrun=""; tmpwt=""
     pr_exit() {
@@ -998,9 +1000,9 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
     repo_unlock
     ensure_epic "$new" || exit 1
     moved=""
-    for i in $(printf '%s' "$open" | jq -r '.[].id'); do
-      update_task "$i" "$(kv epic "epic/$new")" >/dev/null || die "Chưa chuyển được T-$i sang epic/$new (đã chuyển:${moved:- chưa có}). Chạy lại: ahq update T-$i --epic epic/$new"
-      moved="$moved T-$i"
+    for i in $(printf '%s' "$open" | jq -r '.[].key'); do
+      update_task "$i" "$(kv epic "epic/$new")" >/dev/null || die "Chưa chuyển được $i sang epic/$new (đã chuyển:${moved:- chưa có}). Chạy lại: ahq update $i --epic epic/$new"
+      moved="$moved $i"
     done
     log "[$PROJECT] tách $head: phần xong lên trước,$moved sang epic/$new"
     echo "Đã chuyển$moved sang epic/$new. $head còn toàn việc đã xong: đang tạo PR."
@@ -1267,7 +1269,7 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
   dispatch)
     [ -f "$HQ/state/paused" ] && die "Hệ thống đang tạm dừng (stop.sh). Chạy start.sh hoặc bấm Start trong app."
     /bin/bash "$HQ/dispatcher.sh" manual
-    echo "Đã chạy dispatcher. Worker đang chạy: $(worker_windows | grep -c '^T-')" ;;
+    echo "Đã chạy dispatcher. Worker đang chạy: $(worker_windows | only_keys | grep -c .)" ;;
 
   models)
     refresh=""; sync=""
@@ -1314,18 +1316,6 @@ $(printf '%s' "$tasks" | jq -r '[.[] | select(.status != "Done" and .status != "
       printf 'WORKER_PROVIDER="%s"\n' "$1" >> "$cfg"
     fi
     echo "Worker chạy bằng: $1$([ "$1" = codex ] && echo " (haiku->luna và sonnet->sol: suy luận +1 nấc; opus->astra: giữ nguyên; áp cho task chạy từ giờ)")" ;;
-
-  notify)
-    tell_user "$*" && echo "Đã gửi." || { echo "Chưa gửi được (chưa cài Telegram?): nhắn trong khung chat." >&2; exit 1; } ;;
-
-  discord) # planner nói chuyện trên Discord (lib/discord.py). _event, _sync: app Agent HQ gọi khi có tin tag bot
-    [ "$AHQ_ACTOR" != worker ] && [ -z "$AHQ_TASK_ID" ] || die "Worker không lên Discord: cần hỏi thì dùng ahq ask, planner sẽ lo."
-    [ -n "$AHQ_DRY_RUN" ] && { echo "DRY discord $*"; exit 0; }
-    me="$AHQ_GROUP"; [ -z "$me" ] && [ -n "$AHQ_PROJECT" ] && me=$(planner_of "$AHQ_PROJECT")
-    planner_env
-    printf '%s\n%s\n%s\n' "$DISCORD_BOT_TOKEN" "$AHQ_TOKEN" "$TELEGRAM_BOT_TOKEN" \
-      | jq -Rsc 'split("\n") | {token: .[0], board_token: .[1], secrets: .[0:3]}' \
-      | python3 -B "$HQ/lib/discord.py" ${me:+--planner "$me"} "$@" ;;
 
   open)
     echo "${AHQ_URL:-chưa đặt AHQ_URL}" ;;

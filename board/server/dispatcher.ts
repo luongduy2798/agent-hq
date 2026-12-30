@@ -8,6 +8,7 @@ interface Run {
   trigger: string;
   interval_sec: number;
   paused: number;
+  alerts: string;
 }
 
 /** Records one dispatcher start (sent by dispatcher.sh). Keeps the last KEEP rows. */
@@ -20,14 +21,18 @@ export function recordDispatcherRun(env: Env, body: Record<string, unknown>) {
     throw new AppError("invalid_interval");
   if (body.paused !== undefined && typeof body.paused !== "boolean")
     throw new AppError("invalid_paused");
+  const alerts = body.alerts ?? [];
+  if (!Array.isArray(alerts) || alerts.some((a) => typeof a !== "string"))
+    throw new AppError("invalid_alerts");
   transaction(env, () => {
     exec(
       env,
-      "INSERT INTO dispatcher_runs (at, trigger, interval_sec, paused) VALUES (?,?,?,?)",
+      "INSERT INTO dispatcher_runs (at, trigger, interval_sec, paused, alerts) VALUES (?,?,?,?,?)",
       now(),
       trigger,
       interval,
       body.paused === true,
+      JSON.stringify(alerts.slice(0, 5).map((a: string) => a.slice(0, 500))),
     );
     exec(
       env,
@@ -46,15 +51,15 @@ export function recordDispatcherRun(env: Env, body: Record<string, unknown>) {
 export function dispatcherState(env: Env) {
   const last = get<Run>(
     env,
-    "SELECT at, trigger, interval_sec, paused FROM dispatcher_runs ORDER BY id DESC LIMIT 1",
+    "SELECT at, trigger, interval_sec, paused, alerts FROM dispatcher_runs ORDER BY id DESC LIMIT 1",
   );
   const scheduled = get<Run>(
     env,
-    "SELECT at, trigger, interval_sec, paused FROM dispatcher_runs WHERE trigger='schedule' ORDER BY id DESC LIMIT 1",
+    "SELECT at, trigger, interval_sec, paused, alerts FROM dispatcher_runs WHERE trigger='schedule' ORDER BY id DESC LIMIT 1",
   );
   const recent = all<Run>(
     env,
-    "SELECT at, trigger, interval_sec, paused FROM dispatcher_runs ORDER BY id DESC LIMIT 10",
+    "SELECT at, trigger, interval_sec, paused, alerts FROM dispatcher_runs ORDER BY id DESC LIMIT 10",
   );
   const interval = last?.interval_sec ?? null;
   return {
@@ -63,6 +68,8 @@ export function dispatcherState(env: Env) {
     last_trigger: last?.trigger ?? null,
     /** Stopped with stop.sh on the Mac: no new tasks are handed out until Start. */
     paused: !!last?.paused,
+    /** Things only the user can fix, reported by the machine in its last run. */
+    alerts: JSON.parse(last?.alerts ?? "[]") as string[],
     last_scheduled_at: scheduled?.at ?? null,
     next_at:
       scheduled && interval

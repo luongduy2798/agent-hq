@@ -23,14 +23,16 @@ test("create defaults: Backlog alone, Waiting with blockers", async () => {
     spec: "do A",
   });
   assert.equal(a.status, 201);
-  assert.equal(a.body.key, "T-1");
+  assert.equal(a.body.key, "APP-1");
   assert.equal(a.body.status, "Backlog");
   const b = await agent(env, "POST", "/api/tasks", {
     name: "B",
-    blocked_by: "T-1",
+    blocked_by: "app-1",
   });
   assert.equal(b.body.status, "Waiting");
+  assert.equal(b.body.key, "T-2"); // không thuộc dự án nào thì không có tiền tố
   assert.deepEqual(b.body.blocked_by, [1]);
+  assert.deepEqual(b.body.blocked_by_keys, ["APP-1"]);
   assert.equal(b.body.deps_done, false);
   const ready = await agent(env, "POST", "/api/tasks", {
     name: "C",
@@ -224,6 +226,15 @@ test("dispatcher runs: next scheduled run, validation, web is read-only", async 
   assert.equal(kick.body.paused, false);
   const paused = await agent(env, "POST", "/api/dispatcher/runs", { trigger: "schedule", interval: 120, paused: true }, "dispatcher");
   assert.equal(paused.body.paused, true);
+  assert.deepEqual(paused.body.alerts, []);
+  const alerted = await agent(env, "POST", "/api/dispatcher/runs", { trigger: "schedule", interval: 120, alerts: ["Claude hết đăng nhập"] }, "dispatcher");
+  assert.deepEqual(alerted.body.alerts, ["Claude hết đăng nhập"]);
+  assert.equal(
+    (await agent(env, "POST", "/api/dispatcher/runs", { trigger: "kick", interval: 120, alerts: "x" })).status,
+    400,
+  );
+  // The next run without alerts clears them
+  assert.deepEqual((await agent(env, "POST", "/api/dispatcher/runs", { trigger: "schedule", interval: 120 }, "dispatcher")).body.alerts, []);
   assert.equal(
     (await agent(env, "POST", "/api/dispatcher/runs", { trigger: "kick", interval: 120, paused: "yes" })).status,
     400,
@@ -259,7 +270,7 @@ test("delete project: refuses busy, cancels or deletes tasks, web is forbidden",
   await agent(env, "PATCH", `/api/tasks/${a.body.id}`, { status: "In progress" });
   const busy = await agent(env, "DELETE", "/api/projects/old?tasks=cancel");
   assert.equal(busy.status, 409);
-  assert.match(busy.body.error, /project_busy: T-1/);
+  assert.match(busy.body.error, /project_busy: OLD-1$/);
   assert.equal((await agent(env, "DELETE", "/api/projects/old?tasks=maybe")).status, 400);
   await agent(env, "PATCH", `/api/tasks/${a.body.id}`, { status: "Done" });
 

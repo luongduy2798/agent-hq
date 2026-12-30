@@ -1,6 +1,6 @@
 ---
 name: ahq-setup
-description: Cài đặt, kiểm tra hoặc sửa hệ thống agent-hq (công cụ, config, board, Telegram, tác vụ nền, thêm dự án). Dùng khi người dùng muốn cài agent-hq, thêm dự án mới, hoặc hệ thống không chạy.
+description: Cài đặt, kiểm tra hoặc sửa hệ thống agent-hq (công cụ, config, board, tác vụ nền, thêm dự án). Dùng khi người dùng muốn cài agent-hq, thêm dự án mới, hoặc hệ thống không chạy.
 argument-hint: [install | add-project | check]
 ---
 
@@ -17,16 +17,12 @@ Thư mục hệ thống gọi là HQ: `~/agent-hq` nếu là bản clone từ Gi
    - Nhờ người dùng lấy giá trị `API_TOKEN` trong `.env` của board và ghi vào `AHQ_TOKEN` (không in token ra màn hình).
    - Kiểm tra: `curl -fsS "$AHQ_URL/healthz"` phải trả `{"ok":true}`.
    - Board chưa chạy thì hướng dẫn theo `board/README.md`.
-5. **Telegram:**
-   - Hướng dẫn tạo bot với @BotFather, nhận token và ghi vào `TELEGRAM_BOT_TOKEN`.
-   - Bảo người dùng nhắn bot một câu, rồi chạy `./notify.sh --chat-id` và ghi `TELEGRAM_CHAT_ID`.
-   - Gửi thử bằng `./notify.sh "agent-hq: thử thông báo"`.
-6. **Cài đặt:** `./setup.sh`. Đọc output, có lỗi thì sửa rồi chạy lại.
-7. **Kiểm tra:**
+5. **Cài đặt:** `./setup.sh`. Đọc output, có lỗi thì sửa rồi chạy lại.
+6. **Kiểm tra:**
    - `tmux -L ahq-planner ls` phải có phiên `planner`, `tmux -L ahq-workers ls` có phiên `workers` (hai tmux server riêng).
    - macOS: `launchctl list | grep com.agenthq` phải có `dispatcher` và `start`. Linux: `systemctl --user list-units "agenthq*"`.
    - Chạy thử `./dispatcher.sh`, rồi xem `logs/agent-hq.log`.
-8. Nhắc người dùng:
+7. Nhắc người dùng:
    - bật System Settings > Energy > Prevent automatic sleeping when the display is off
    - `tmux -L ahq-planner attach -t planner` để vào planner (chấp nhận tin tưởng thư mục nếu được hỏi)
    - thêm `export PATH="$HOME/agent-hq/bin:$PATH"` vào `~/.zshrc`

@@ -128,6 +128,10 @@ h2 {
   gap: 2px;
   -webkit-app-region: drag;
 }
+/* Windows, Linux có thanh tiêu đề riêng: không cần chừa chỗ cho ba nút của macOS */
+.own-titlebar .sidebar {
+  padding-top: 12px;
+}
 .brand {
   display: flex;
   align-items: center;
@@ -437,76 +441,18 @@ pre.output.tall {
 .form label {
   display: grid;
   gap: 4px;
+  align-content: start;
 }
 .form label span {
   font-size: 12px;
   color: #c3c7cf;
 }
-table.projects {
-  width: 100%;
-  border-collapse: collapse;
-  margin-bottom: 12px;
-}
-.projects th {
-  text-align: left;
-  font-weight: 500;
-  color: var(--muted);
+.form small {
   font-size: 12px;
-  padding: 4px 6px;
 }
-.projects td {
-  padding: 3px 6px;
+.field-bad {
+  color: var(--bad);
 }
-.projects td.repo {
-  display: flex;
-  gap: 4px;
-}
-.projects td.repo button {
-  padding: 5px 9px;
-}
-
-.discord h2 {
-  margin: 0;
-}
-.steps {
-  margin: 0 0 12px;
-  padding-left: 20px;
-}
-.steps li {
-  margin: 6px 0;
-}
-.steps .inline {
-  margin: 6px 0;
-}
-.steps input {
-  flex: 1 1 220px;
-  max-width: 480px;
-}
-.discord input[type="password"] {
-  flex: 1 1 280px;
-  max-width: 480px;
-}
-.discord .notice,
-.discord .intent {
-  margin: 10px 0;
-}
-.discord select {
-  min-width: 260px;
-}
-.discord a {
-  color: var(--accent);
-}
-.discord a.button {
-  color: var(--text);
-  text-decoration: none;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 6px 12px;
-}
-.discord a.button:hover {
-  border-color: var(--accent);
-}
-
 /* ---------- Cài lần đầu, chọn board, cập nhật ---------- */
 .check-row {
   display: flex;
@@ -516,6 +462,16 @@ table.projects {
 }
 .check-row button {
   margin-left: auto;
+}
+.check-row button + button {
+  margin-left: 0;
+}
+.notice.ask {
+  margin: 0 0 12px;
+  border: 1px solid var(--accent);
+}
+.notice.ask p {
+  margin: 0 0 10px;
 }
 .tick {
   flex: none;
@@ -532,6 +488,37 @@ table.projects {
   border-color: transparent;
   background: #15281f;
   color: #8fe0b5;
+}
+.tick.soon {
+  border-color: transparent;
+  background: #2b2414;
+  color: var(--warn);
+  font-weight: 700;
+}
+.login-bar {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: normal;
+  border-color: #5a4a1c;
+  background: #2b2414;
+  -webkit-app-region: no-drag;
+}
+.login-bar b {
+  color: var(--warn);
+}
+.login-bar.bad {
+  border-color: #5c2430;
+  background: #2a1218;
+}
+.login-bar.bad b {
+  color: var(--bad);
+}
+.login-bar span {
+  color: var(--muted);
 }
 .choices {
   display: grid;
@@ -970,6 +957,10 @@ pre.diff .del {
   font-size: 15px;
   font-weight: 600;
 }
+.card .about {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
 .system-state .dispatcher-control {
   padding-top: 10px;
   border-top: 1px solid #24503a;
@@ -1041,6 +1032,9 @@ pre.diff .del {
   justify-items: center;
 }
 
+.row-editor {
+  padding: 4px 0 14px 32px;
+}
 .remove-project {
   margin: 12px 0;
   padding: 12px 14px;
@@ -1059,12 +1053,6 @@ pre.diff .del {
 }
 
 /* Nhóm dự án */
-.projects.groups td:first-child {
-  width: 200px;
-}
-.projects.groups td:last-child {
-  width: 1%;
-}
 .group-members {
   display: flex;
   flex-wrap: wrap;
@@ -1084,11 +1072,16 @@ pre.diff .del {
   margin: 0;
   accent-color: var(--accent);
 }
-.group-problems {
-  margin: 0 0 12px;
-  padding-left: 18px;
-  color: var(--warn);
-  font-size: 13px;
+.shared-planner {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.shared-planner .inline {
+  margin-top: 8px;
+}
+.shared-planner .form {
+  margin-top: 8px;
 }
 
 /* ---------- Theme v2: nền tối ấm, nhấn đất nung ---------- */

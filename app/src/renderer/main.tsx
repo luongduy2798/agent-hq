@@ -17,9 +17,10 @@ import {
   type Project,
   type PtyTarget,
   activeGroups,
-  groupErrors,
   plannerNames,
+  loginLeft,
   type SystemStatus,
+  type ToolStatus,
   type WorkerLog,
 } from "../shared/types";
 import {
@@ -38,7 +39,7 @@ import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/500.css";
 import "./style.css";
 import logo from "./logo-mark.svg";
-import { DiscordPanel } from "./discord";
+import { ProjectsPanel } from "./projects";
 import { BoardChooser, ToolsPanel, UpdateBar, Welcome } from "./setup";
 
 declare global {
@@ -83,10 +84,9 @@ function Icon({ name, size = 17 }: { name: string; size?: number }) {
 function serviceIcon(name: string): string {
   const n = name.toLowerCase();
   if (n.includes("board")) return "cloud";
-  if (n.includes("dispatch") || n.includes("launchd")) return "clock";
+  if (n.includes("chạy task")) return "clock";
   if (n.includes("planner")) return "planner";
   if (n.includes("worker")) return "workers";
-  if (n.includes("telegram")) return "bell";
   if (n.includes("quyền") || n.includes("tcc")) return "lock";
   return "system";
 }
@@ -115,6 +115,7 @@ function App() {
   const [tab, setTab] = useState<Tab>("board");
   const [state, setState] = useState<AppState | null>(null);
   const [summary, setSummary] = useState<BoardSummary | null>(null);
+  const [tools, setTools] = useState<ToolStatus[]>([]);
   // Danh sách epic cho ô tóm tắt (epic chưa merge); dùng chung bản lưu với tab Epic
   const [epics, setEpics] = useState<EpicInfo[] | null>(epicsCache);
   useInterval(() => {
@@ -175,6 +176,20 @@ function App() {
         ))}
         <div className="spacer" />
         <UpdateBar api={api} />
+        <LoginBar
+          tools={tools}
+          onOpen={() => {
+            setTab("settings");
+            requestAnimationFrame(() => document.querySelector(".keep-tab .scroll")?.scrollTo(0, 0));
+          }}
+        />
+        {/* Mất đăng nhập đã có LoginBar ở trên */}
+        {summary?.alerts?.filter((a) => a.key !== "login").map((a) => (
+          <button key={a.key} className="login-bar bad" onClick={() => setTab("planner")}>
+            <b>Planner đang đứng</b>
+            <span>{a.text}</span>
+          </button>
+        ))}
         <SummaryBox
           summary={summary}
           epics={epics}
@@ -189,7 +204,7 @@ function App() {
         {tab === "system" && <SystemTab />}
         {/* Luôn giữ Cài đặt trong cây, chỉ ẩn: chuyển tab không làm mất phần đang nhập chưa lưu */}
         <div className="keep-tab" hidden={tab !== "settings"}>
-          <SettingsTab state={state} setState={setState} />
+          <SettingsTab state={state} setState={setState} onTools={setTools} loggedOut={summary?.loggedOut} />
         </div>
       </main>
     </div>
@@ -203,7 +218,9 @@ const TRIGGER_LABEL: Record<string, string> = {
   manual: "chạy tay",
 };
 
-/** Đếm ngược tới lượt dispatcher theo lịch, kèm nút chạy ngay (task kéo trên web chạy luôn). */
+const every = (sec: number) => (sec % 60 ? `${sec} giây` : `${sec / 60} phút`);
+
+/** Đếm ngược tới lượt chạy task (dispatcher) theo lịch, kèm nút chạy ngay (task kéo trên web chạy luôn). */
 function DispatcherControl({ onRan }: { onRan?: () => void }) {
   const [info, setInfo] = useState<DispatcherInfo | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -260,7 +277,7 @@ function DispatcherControl({ onRan }: { onRan?: () => void }) {
     : "";
   const title = info?.paused
     ? "Hệ thống đang tạm dừng: bấm Start ở tab Hệ thống để chạy lại."
-    : `Dispatcher nhận task Ready/Resume theo lịch mỗi ${info?.interval ?? 120} giây. ${last}`;
+    : `Cứ ${every(info?.interval ?? 120)}, hệ thống mở worker cho task planner đã tạo mà chưa có ai làm (Ready, Resume). Số đếm là lượt tới. ${last}`;
   const frac = info?.lastScheduled && !info.paused ? Math.max(0, Math.min(1, ((info.lastScheduled + info.interval) * 1000 - now) / (info.interval * 1000))) : 0;
   return (
     <div className="dispatcher-control" title={title}>
@@ -279,10 +296,10 @@ function DispatcherControl({ onRan }: { onRan?: () => void }) {
           transform="rotate(-90 32 32)"
         />
       </svg>
-      <span className="muted">Dispatcher</span>
+      <span className="muted">Chạy task</span>
       <span className={`dispatcher-count ${tone}`}>{text}</span>
       <button disabled={busy || !!info?.running || !!info?.paused} onClick={runNow}>
-        Chạy dispatcher ngay
+        Chạy ngay
       </button>
       {error && <span className="warn small">{error}</span>}
     </div>
@@ -391,6 +408,19 @@ function UnmergedEpics({ epics, groups, onOpen }: { epics: EpicInfo[] | null; gr
         );
       })}
     </div>
+  );
+}
+
+/** Đăng nhập Claude sắp hết hạn hoặc đã mất: hiện ở mọi tab, vì hết hạn là planner và worker dừng. Bấm là tới chỗ đăng nhập. */
+function LoginBar({ tools, onOpen }: { tools: ToolStatus[]; onOpen: () => void }) {
+  const claude = tools.find((t) => t.name === "login-claude");
+  const left = loginLeft(claude?.expiresAt);
+  if (!claude || (claude.ok && !left)) return null;
+  return (
+    <button className={claude.ok ? "login-bar" : "login-bar bad"} onClick={onOpen}>
+      <b>{claude.ok ? "Đăng nhập Claude sắp hết hạn" : claude.detail ? "Claude đã hết đăng nhập" : "Claude chưa đăng nhập"}</b>
+      <span>{claude.ok ? `Đăng nhập ${left}. Hết hạn thì planner và worker dừng. Bấm để đăng nhập lại.` : "Planner và worker không chạy được. Bấm để đăng nhập."}</span>
+    </button>
   );
 }
 
@@ -968,7 +998,7 @@ function EpicGroup({
   onSelect: (id: string) => void;
 }) {
   // Cùng trạng thái thì epic mới nhất (task số lớn nhất) lên trước
-  const newest = (e: EpicInfo) => Math.max(0, ...e.tasks.map((t) => Number(t.key.replace(/\D/g, "")) || 0));
+  const newest = (e: EpicInfo) => Math.max(0, ...e.tasks.map((t) => t.id));
   // Epic đã merge: merge gần nhất lên trước (không có giờ merge thì xếp sau, theo task mới nhất)
   const mergedMs = (e: EpicInfo) => (e.epic_pr?.state === "MERGED" && e.epic_pr.mergedAt ? Date.parse(e.epic_pr.mergedAt) || 0 : 0);
   const sorted = [...items].sort(
@@ -1348,6 +1378,8 @@ function EpicsTab({ state }: { state: AppState }) {
 }
 
 // ---------- Terminal ----------
+const isMac = navigator.userAgent.includes("Mac");
+if (!isMac) document.documentElement.classList.add("own-titlebar");
 /** onEnd: có thì chữ cuối cùng vẫn để đọc khi lệnh chạy xong, không che bằng nút Kết nối lại. */
 function Terminal({ target, onEnd }: { target: PtyTarget; onEnd?: () => void }) {
   const end = useRef(onEnd);
@@ -1363,13 +1395,27 @@ function Terminal({ target, onEnd }: { target: PtyTarget; onEnd?: () => void }) 
     setError("");
     setEnded(false);
     const term = new XTerm({
-      fontFamily: "Menlo, 'SF Mono', monospace",
+      fontFamily: "Menlo, 'SF Mono', 'JetBrains Mono', Consolas, monospace",
       fontSize: 12.5,
       cursorBlink: true,
       allowProposedApi: false,
+      // Link do chương trình in ra (vd trang đăng nhập Claude): mặc định xterm hỏi lại rồi mở cửa sổ trong app, nơi bị chặn
+      linkHandler: { activate: (_event, uri) => void window.open(uri) },
       scrollback: 5000,
       theme: { background: "#0b0c0e", foreground: "#d8dadf", cursor: "#7aa2ff", selectionBackground: "#2c3a5c" },
     });
+    // Windows, Linux: Ctrl+C khi đang bôi đen chữ là copy, không phải dừng lệnh; Ctrl+V là dán
+    if (!isMac)
+      term.attachCustomKeyEventHandler((event) => {
+        const key = event.key.toLowerCase();
+        if (event.type !== "keydown" || !event.ctrlKey || event.altKey) return true;
+        if (key === "v") return false;
+        if (key !== "c" || !term.hasSelection()) return true;
+        void navigator.clipboard.writeText(term.getSelection());
+        term.clearSelection();
+        event.preventDefault();
+        return false;
+      });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
@@ -1750,7 +1796,7 @@ function WorkersTab({ state }: { state: AppState }) {
 }
 
 // ---------- System ----------
-const CORE = ["Planner (tmux)", "Workers (tmux)", "Dispatcher (launchd)"];
+const CORE = ["Planner", "Worker", "Tự chạy task"];
 
 function SystemTab() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
@@ -1763,7 +1809,7 @@ function SystemTab() {
     if (
       action === "stop" &&
       !confirm(
-        "Tạm dừng hệ thống?\n\n- Dispatcher không giao task mới\n- Đóng planner và mọi worker\n- Task đang làm dở chuyển về Resume để làm tiếp khi bấm Start",
+        "Tạm dừng hệ thống?\n\n- Không chạy task mới\n- Đóng planner và mọi worker\n- Task đang làm dở chuyển về Resume để làm tiếp khi bấm Start",
       )
     )
       return;
@@ -1794,7 +1840,7 @@ function SystemTab() {
     paused: {
       icon: "■",
       title: "Đã tạm dừng",
-      text: "Dispatcher không giao task mới, planner và worker đã đóng. Bấm Start để chạy lại.",
+      text: "Không chạy task mới, planner và worker đã đóng. Bấm Start để chạy lại.",
     },
     partial: {
       icon: "▲",
@@ -1818,7 +1864,7 @@ function SystemTab() {
           </div>
           <div className="grow" />
           {state === "running" ? (
-            <button className="danger" disabled={!!busy} onClick={() => runAction("stop")} title="Tạm dừng: không giao task mới, đóng planner và worker">
+            <button className="danger" disabled={!!busy} onClick={() => runAction("stop")} title="Tạm dừng: không chạy task mới, đóng planner và worker">
               {busy === "stop" ? "Đang dừng…" : "Dừng"}
             </button>
           ) : (
@@ -1829,7 +1875,7 @@ function SystemTab() {
                     {busy === "stop" ? "Đang dừng…" : "Dừng"}
                   </button>
                 )}
-                <button className="primary" disabled={!!busy} onClick={() => runAction("start")} title="Mở planner, worker và cho dispatcher giao task">
+                <button className="primary" disabled={!!busy} onClick={() => runAction("start")} title="Mở planner, worker và bắt đầu chạy task">
                   {busy === "start" ? "Đang chạy…" : "Start"}
                 </button>
               </>
@@ -1852,6 +1898,7 @@ function SystemTab() {
               {s.name}
               <span className={s.ok ? "pill ok" : "pill warn"}>{s.ok ? "Tốt" : "Cần xem"}</span>
             </div>
+            {s.about && <p className="about">{s.about}</p>}
             <div className="muted">{s.detail}</div>
           </div>
         ))}
@@ -1870,26 +1917,31 @@ function SystemTab() {
 }
 
 // ---------- Settings ----------
-function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppState) => void }) {
+function SettingsTab({
+  state,
+  setState,
+  onTools,
+  loggedOut,
+}: {
+  state: AppState;
+  setState: (s: AppState) => void;
+  onTools: (tools: ToolStatus[]) => void;
+  loggedOut?: boolean;
+}) {
   const models = useModels();
   const [config, setConfig] = useState(state.config);
-  const [projects, setProjects] = useState<Project[]>(state.projects);
-  const [groups, setGroups] = useState<Group[]>(state.groups);
-  // where: phần đã bấm Lưu (thông báo hiện thêm cạnh nút của phần đó)
-  const [notice, setNotice] = useState<{ ok: boolean; text: string; where?: "projects" | "groups" } | null>(null);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  // App làm mới state định kỳ: chỉ nạp lại phần người dùng chưa sửa, để dòng dự án đang nhập không bị xóa
+  // App làm mới state định kỳ: người dùng đang sửa dở cấu hình thì giữ nguyên
   const synced = useRef(state);
   useEffect(() => {
     const prev = synced.current;
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     setConfig((c) => (same(c, prev.config) ? state.config : c));
-    setProjects((p) => (same(p, prev.projects) ? state.projects : p));
-    setGroups((g) => (same(g, prev.groups) ? state.groups : g));
     synced.current = state;
   }, [state]);
 
-  const act = async (fn: () => Promise<AppState | void>, done: string, where?: "projects" | "groups") => {
+  const act = async (fn: () => Promise<AppState | void>, done: string) => {
     setBusy(true);
     setNotice(null);
     try {
@@ -1897,72 +1949,49 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
       if (next) {
         synced.current = next;
         setConfig(next.config);
-        setProjects(next.projects);
-        setGroups(next.groups);
         setState(next);
       }
-      setNotice({ ok: true, text: done, where });
+      setNotice({ ok: true, text: done });
     } catch (e) {
-      setNotice({ ok: false, text: message(e), where });
+      setNotice({ ok: false, text: message(e) });
     } finally {
       setBusy(false);
     }
   };
-  const editGroup = (i: number, patch: Partial<Group>) =>
-    setGroups((gs) => gs.map((g, j) => (j === i ? { ...g, ...patch } : g)));
-  const savedNames = state.projects.map((p) => p.name);
-  const groupProblems = groupErrors(groups, savedNames);
-  const savedGroupOf = (name: string) => activeGroups(state.groups, savedNames).find((g) => g.projects.includes(name))?.name;
-  // Dự án đã lưu đang chờ xác nhận xóa (dòng mới chưa lưu thì bỏ khỏi bảng luôn)
-  const [removing, setRemoving] = useState<string | null>(null);
-  const [deleteTasks, setDeleteTasks] = useState(false);
-  const [removeOutput, setRemoveOutput] = useState("");
-  const removeProject = async () => {
-    if (!removing) return;
-    setBusy(true);
-    setNotice(null);
-    setRemoveOutput("");
-    try {
-      const result = await api.removeProject(removing, deleteTasks);
-      setState(result.state);
-      setRemoveOutput(result.output);
-      setNotice({ ok: true, text: `Đã xóa dự án ${removing}`, where: "projects" });
-      setRemoving(null);
-    } catch (e) {
-      setNotice({ ok: false, text: message(e), where: "projects" });
-    } finally {
-      setBusy(false);
-    }
-  };
-  const editProject = (i: number, patch: Partial<Project>) =>
-    setProjects((ps) => ps.map((p, j) => (j === i ? { ...p, ...patch } : p)));
 
   return (
     <div className="page scroll">
       <header className="toolbar drag">
         <h1>Cài đặt</h1>
       </header>
-      {notice && !notice.where && <div className={notice.ok ? "notice ok" : "notice bad"}>{notice.text}</div>}
+      {notice && <div className={notice.ok ? "notice ok" : "notice bad"}>{notice.text}</div>}
 
       {!state.hqValid && <div className="notice bad">Không thấy phần chạy của Agent HQ ở {state.hqDir}. Cài lại app.</div>}
 
       {state.hqValid && (
         <>
+          {/* Ba mục đầu giống hệt màn cài lần đầu: cùng thứ tự, cùng thành phần */}
+          <section className="panel">
+            <h2>Công cụ và tài khoản</h2>
+            <ToolsPanel api={api} Terminal={Terminal} onChecked={onTools} recheck={loggedOut} />
+          </section>
+
           <section className="panel">
             <h2>Board</h2>
             <BoardChooser
               api={api}
               state={state}
               onDone={(s) => {
+                const same = s.config.AHQ_URL === state.config.AHQ_URL;
                 setState(s);
-                setNotice({ ok: true, text: "Đã nối board" });
+                setNotice({ ok: true, text: same ? "Đã xóa mã đã lưu" : `Đã chuyển sang board ${s.board === "local" ? "trên máy" : s.config.AHQ_URL}` });
               }}
             />
           </section>
 
           <section className="panel">
-            <h2>Công cụ và tài khoản</h2>
-            <ToolsPanel api={api} Terminal={Terminal} />
+            <h2>Dự án</h2>
+            <ProjectsPanel api={api} state={state} setState={setState} />
           </section>
 
           <section className="panel">
@@ -2014,189 +2043,6 @@ function SettingsTab({ state, setState }: { state: AppState; setState: (s: AppSt
             <button className="primary" disabled={busy} onClick={() => act(() => api.saveConfig(config), "Đã lưu config.env")}>
               Lưu cấu hình
             </button>
-          </section>
-
-          <DiscordPanel api={api} />
-
-          <section className="panel">
-            <h2>Dự án (projects.conf)</h2>
-            <table className="projects">
-              <thead>
-                <tr>
-                  <th>Tên</th>
-                  <th>Repo</th>
-                  <th>Nhánh chính</th>
-                  <th>Lệnh test</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {projects.map((p, i) => (
-                  <tr key={i}>
-                    <td>
-                      <input value={p.name} onChange={(e) => editProject(i, { name: e.target.value })} />
-                    </td>
-                    <td className="repo">
-                      <input value={p.path} onChange={(e) => editProject(i, { path: e.target.value })} />
-                      <button
-                        onClick={async () => {
-                          const dir = await api.pickRepo();
-                          if (dir)
-                            editProject(i, {
-                              path: dir,
-                              name: p.name || dir.split("/").pop() || "",
-                            });
-                        }}
-                      >
-                        …
-                      </button>
-                    </td>
-                    <td>
-                      <input value={p.branch} onChange={(e) => editProject(i, { branch: e.target.value })} />
-                    </td>
-                    <td>
-                      <input value={p.test} placeholder="npm test" onChange={(e) => editProject(i, { test: e.target.value })} />
-                    </td>
-                    <td>
-                      <button
-                        className="danger"
-                        disabled={busy}
-                        onClick={() => {
-                          const g = savedGroupOf(p.name);
-                          if (g) {
-                            setNotice({
-                              ok: false,
-                              text: `Dự án ${p.name} đang thuộc nhóm ${g}: bỏ khỏi nhóm ở mục Nhóm dự án bên dưới trước`,
-                              where: "projects",
-                            });
-                          } else if (state.projects.some((s) => s.name === p.name)) {
-                            setRemoving(p.name);
-                            setDeleteTasks(false);
-                            setRemoveOutput("");
-                          } else setProjects(projects.filter((_, j) => j !== i));
-                        }}
-                      >
-                        Xóa
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {removing && (
-              <div className="remove-project">
-                <b>Xóa dự án {removing}?</b>
-                <p className="muted">
-                  Đóng planner, xóa worktree và file state của dự án, cất <code>plans/{removing}.md</code> vào{" "}
-                  <code>plans/archive/</code>, bỏ khỏi projects.conf và xóa trên board. Thư mục repo và nhánh trên GitHub giữ
-                  nguyên. Không xóa được khi còn worker đang chạy task của dự án.
-                </p>
-                <label className="radio">
-                  <input type="radio" checked={!deleteTasks} onChange={() => setDeleteTasks(false)} />
-                  Giữ task trên board để tra cứu (task còn mở chuyển sang Cancelled)
-                </label>
-                <label className="radio">
-                  <input type="radio" checked={deleteTasks} onChange={() => setDeleteTasks(true)} />
-                  Xóa hẳn mọi task của dự án trên board (kèm log)
-                </label>
-                <div className="inline">
-                  <button className="danger" disabled={busy} onClick={removeProject}>
-                    {busy ? "Đang xóa…" : `Xóa ${removing}`}
-                  </button>
-                  <button disabled={busy} onClick={() => setRemoving(null)}>
-                    Thôi
-                  </button>
-                </div>
-              </div>
-            )}
-            {removeOutput && <pre className="output">{removeOutput}</pre>}
-            <div className="inline">
-              <button onClick={() => setProjects([...projects, { name: "", path: "", branch: "main", test: "" }])}>
-                + Thêm dự án
-              </button>
-              <button
-                className="primary"
-                disabled={busy}
-                onClick={() => act(() => api.saveProjects(projects), "Đã lưu projects.conf và đồng bộ lên board", "projects")}
-              >
-                Lưu dự án
-              </button>
-            </div>
-            {notice?.where === "projects" && <div className={notice.ok ? "notice ok" : "notice bad"}>{notice.text}</div>}
-            <p className="muted">Sau khi thêm dự án, vào Hệ thống bấm Start để mở cửa sổ planner cho dự án đó.</p>
-          </section>
-
-          <section className="panel">
-            <h2>Nhóm dự án (planner chung)</h2>
-            <p className="muted">
-              Nhiều repo riêng (ví dụ app và server) dùng chung một planner để làm tính năng cần sửa cả hai phía. Mỗi dự án vẫn
-              có task, epic, nhánh và PR riêng. Lưu xong, planner riêng của các dự án trong nhóm được đóng và planner của nhóm
-              được mở (khi hệ thống đang chạy). Chỉ chọn được dự án đã lưu ở trên.
-            </p>
-            {groups.length > 0 && (
-              <table className="projects groups">
-                <thead>
-                  <tr>
-                    <th>Tên nhóm</th>
-                    <th>Dự án trong nhóm</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {groups.map((g, i) => (
-                    <tr key={i}>
-                      <td>
-                        <input value={g.name} placeholder="vd: shop" onChange={(e) => editGroup(i, { name: e.target.value })} />
-                      </td>
-                      <td>
-                        <div className="group-members">
-                          {/* Thêm cả tên không còn trong projects.conf (sửa tay groups.conf) để bỏ chọn được */}
-                          {[...savedNames, ...g.projects.filter((n) => !savedNames.includes(n))].map((name) => (
-                            <label key={name} className="check">
-                              <input
-                                type="checkbox"
-                                checked={g.projects.includes(name)}
-                                onChange={(e) =>
-                                  editGroup(i, {
-                                    projects: e.target.checked
-                                      ? savedNames.filter((n) => n === name || g.projects.includes(n))
-                                      : g.projects.filter((n) => n !== name),
-                                  })
-                                }
-                              />
-                              {name}
-                            </label>
-                          ))}
-                        </div>
-                      </td>
-                      <td>
-                        <button className="danger" disabled={busy} onClick={() => setGroups(groups.filter((_, j) => j !== i))}>
-                          Xóa
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-            {groupProblems.length > 0 && (
-              <ul className="group-problems">
-                {groupProblems.map((p) => (
-                  <li key={p}>{p}</li>
-                ))}
-              </ul>
-            )}
-            <div className="inline">
-              <button onClick={() => setGroups([...groups, { name: "", projects: [] }])}>+ Thêm nhóm</button>
-              <button
-                className="primary"
-                disabled={busy || groupProblems.length > 0}
-                onClick={() => act(() => api.saveGroups(groups), "Đã lưu groups.conf, cập nhật cửa sổ planner", "groups")}
-              >
-                Lưu nhóm
-              </button>
-            </div>
-            {notice?.where === "groups" && <div className={notice.ok ? "notice ok" : "notice bad"}>{notice.text}</div>}
           </section>
         </>
       )}

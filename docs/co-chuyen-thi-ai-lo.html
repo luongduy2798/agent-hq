@@ -1,0 +1,33 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0}body{width:430px;background:#15110f;color:#f3ebe4;font:16px/1.42 -apple-system,"Helvetica Neue",sans-serif;padding:22px 18px 24px}
+h1{font-size:23px;line-height:1.25;margin-bottom:14px}
+.b{border:1.5px solid #3a302a;border-radius:14px;padding:13px 15px;background:#1e1916}
+.b h2{font-size:18px;display:flex;align-items:center;gap:9px;margin-bottom:4px}
+.b p{color:#d5c8bd}.b p+p{margin-top:6px}
+.n{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:15px;font-weight:700;color:#15110f}
+.me{border-color:#7fb4e6}.me .n{background:#7fb4e6}.ai{border-color:#e08562}.ai .n{background:#e08562}.may{border-color:#8fc9a4}.may .n{background:#8fc9a4}
+.k{margin-left:auto;font-size:13px;font-weight:600;border-radius:99px;padding:2px 10px;white-space:nowrap}
+.ai .k{background:#3a221a;color:#f2a88a}.may .k{background:#1b2c22;color:#a9dcbb}.me .k{background:#1a2836;color:#a5cdf2}
+.a{display:flex;align-items:center;gap:10px;padding:5px 0 5px 22px;color:#b9a99c;font-size:15px}.a i{font-style:normal;font-size:22px;line-height:1;color:#e9ddd3}
+.hoi{margin:11px 0 0;border-radius:11px;background:#2a211c;padding:10px 12px;color:#eadfd6}
+.hoi b{color:#f2a88a}
+.du{margin-top:20px;border-style:dashed}
+b{color:#fff}ul{padding-left:19px;color:#d5c8bd}li+li{margin-top:3px}
+
+h1{margin-bottom:6px}.mo{color:#b9a99c;margin-bottom:16px}
+.b h3{font-size:15px;color:#fff;margin:12px 0 5px}.b h3:first-of-type{margin-top:8px}
+.r{display:flex;gap:12px;padding:6px 0;border-top:1px solid #332a25;color:#d5c8bd;font-size:15.5px;line-height:1.36}
+.r span{flex:1}.r em{flex:none;width:148px;text-wrap:balance;text-align:right;font-style:normal;color:#f3ebe4;font-weight:600}
+.ch{font-size:14.5px;color:#b9a99c;margin-top:9px}
+.a{font-size:15.5px;font-weight:600;color:#f3ebe4}
+</style><h1>2. Có chuyện thì ai lo</h1><p class="mo">Tầng trên không lo được mới tới tầng dưới.<br>Dấu * là khi bật tự merge.</p>
+<div class="b may"><h2>Hệ thống tự lo<span class="k">script, không AI</span></h2><div class="r"><span>Conflict, check CI lỗi *</span><em>tạo task sửa, tối đa 3 vòng</em></div><div class="r"><span>Worker chết giữa chừng</span><em>chạy lại 1 lần</em></div><div class="r"><span>Worker hết 200 bước</span><em>cho làm tiếp 1 lần</em></div><div class="r"><span>Hết lượt dùng Claude</span><em>chờ tới giờ rồi chạy tiếp</em></div><div class="r"><span>Task bị sót, PR chưa merge *</span><em>2 phút quét lại một lần</em></div><div class="r"><span>Planner bị tắt</span><em>tự mở lại</em></div></div>
+<div class="a"><i>↓</i>không tự lo được thì nhắn planner</div>
+<div class="b ai"><h2>Planner xử lý<span class="k">AI</span></h2><h3>Nhắn ngay khi</h3><div class="r"><span>Worker hỏi</span><em>planner trả lời</em></div><div class="r"><span>Task lỗi, worker chết lần 2</span><em>sửa đề bài, chạy lại</em></div><div class="r"><span>Sửa 3 vòng vẫn không merge được *</span><em>tìm nguyên nhân</em></div><div class="r"><span>Bản xem trước (POC) xong</span><em>đưa bạn duyệt</em></div>
+<h3>Nhắc khi bị kẹt quá lâu</h3><div class="r"><span>Còn việc mà không worker nào chạy</span><em>5 phút</em></div><div class="r"><span>Câu hỏi hoặc lỗi chưa ai xử lý</span><em>10 phút</em></div><div class="r"><span>Task sẵn sàng mà không được chạy</span><em>10 phút</em></div><div class="r"><span>Worker im, có thể treo</span><em>20 phút</em></div><div class="r"><span>Epic xong mà chưa merge *</span><em>45 phút</em></div><div class="r"><span>Một task chạy quá lâu</span><em>60 phút</em></div>
+<p class="ch">Chưa xử lý thì nhắc lại sau 15, 30, 60, rồi mỗi 120 phút.</p>
+<h3>Gợi ý cho nhanh hơn</h3><div class="r"><span>Việc xong phải chờ việc khác</span><em>30 phút: cho phần xong merge trước</em></div><div class="r"><span>Dưới 3 worker chạy mà còn việc xếp chờ nhau</span><em>10 phút: cho chạy song song</em></div>
+<p class="ch">Việc chạy êm (task xong, đã merge) thì không nhắn riêng.</p></div>
+<div class="a"><i>↓</i>không tự quyết được thì hỏi bạn</div>
+<div class="b me"><h2>Bạn quyết<span class="k">chat + điện thoại</span></h2><div class="r"><span>Hướng sản phẩm, hình chưa chốt</span></div><div class="r"><span>Tiền, bảo mật, dữ liệu thật, production</span></div><div class="r"><span>Việc phải chính bạn thao tác, như đăng nhập lại Claude</span></div><div class="r"><span>Planner đã xử lý 2 lần vẫn kẹt</span></div></div>
+<div class="b me du"><h2>Khi planner không nói được</h2><p>Hệ thống báo thẳng bạn bằng thông báo của app trên máy và <b>dải đỏ trên web board</b>:</p><div class="r"><span>Claude hết đăng nhập</span><em>giữ task dở, đăng nhập lại thì chạy tiếp</em></div><div class="r"><span>Planner đứng, không nhận tin</span><em>quá 10 phút</em></div></div></html>

@@ -14,7 +14,7 @@ Task xong (Done) đã được hệ thống tự ghép (squash, mỗi task một
    - Planner nhóm (`$AHQ_GROUP`): epic cùng tên ở các repo là các mục riêng (trường `project`). Review từng repo; mọi lệnh `ahq pr`, `ahq try` bên dưới thêm `--project <dự án>`.
 2. Xem kết quả. Worktree tích hợp của epic là trường `worktree` trong `ahq epics` (thư mục `worktrees/epic/<dự án>/<tên>` của agent-hq; epic cũ có thể ở `worktrees/epic-<tên>`):
    ```
-   git -C <worktree> log --oneline <nhánh chính>..HEAD     # mỗi task một commit "T-n: tên"
+   git -C <worktree> log --oneline <nhánh chính>..HEAD     # mỗi task một commit "<mã task>: tên"
    git -C <worktree> diff --stat <nhánh chính>...HEAD
    git -C <worktree> diff <nhánh chính>...HEAD
    ```

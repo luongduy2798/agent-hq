@@ -13,7 +13,9 @@ Dữ liệu lưu trong SQLite (`node:sqlite`). Production chạy bằng Docker C
 curl -fsSL https://github.com/luongduy2798/agent-hq/releases/latest/download/install-board.sh | sh
 ```
 
-Cần Docker và một tên miền đã trỏ về server. Lệnh hỏi tên miền, mật khẩu, tự cài HTTPS (hoặc bỏ qua nếu đã có Nginx) và in **mã kết nối** để dán vào app. Chạy lại lệnh để cập nhật. Mọi thứ nằm ở `~/agent-hq-board-server`.
+Cần Docker và một subdomain, ví dụ `board.tenmien.com`. Lệnh hỏi subdomain, mật khẩu và in **mã kết nối** để dán vào app. Server đã có web ở cổng 80, 443 thì board chạy sau proxy đó (xem [Board sau proxy](#board-sau-proxy)), chưa có thì lệnh tự cài HTTPS. Chạy lại lệnh để cập nhật. Mọi thứ nằm ở `~/agent-hq-board-server`.
+
+Server đã có board dựng từ mã nguồn thì lệnh dừng lại, không đụng vào board đó.
 
 ## Trên server, từ mã nguồn
 
@@ -24,7 +26,11 @@ make setup     # hỏi địa chỉ board và mật khẩu admin, tạo .env (qu
 make up
 ```
 
-Nếu `.env` đã có thì lệnh giữ nguyên file. Board nghe cổng 8790 trong Docker, HTTPS do proxy của bạn lo. Nối board vào mạng của proxy bằng file `compose.override.yaml` (chỉ nằm trên server, không đưa lên git), ví dụ mạng tên `my-proxy`:
+Nếu `.env` đã có thì lệnh giữ nguyên file. Board nghe cổng 8790 trong Docker, HTTPS do proxy của bạn lo.
+
+### Board sau proxy
+
+Proxy chạy trong Docker (ví dụ Nginx Proxy Manager): nối board vào mạng của proxy bằng file `compose.override.yaml` đặt cạnh `compose.yaml` (chỉ nằm trên server, không đưa lên git), ví dụ mạng tên `my-proxy`, rồi chạy `docker compose up -d`:
 
 ```yaml
 services:
@@ -35,7 +41,7 @@ networks:
     external: true
 ```
 
-Proxy trỏ tới `http://agent-hq-board:8790` và phải ghi đè header `X-Real-IP` bằng địa chỉ người dùng. Điền tên container của proxy vào `TRUSTED_PROXY_HOST` (hoặc IP vào `TRUSTED_PROXY_IP`) trong `.env`: board chỉ tin header đó khi nó đến từ proxy, và dùng nó để giới hạn số lần đăng nhập sai.
+Proxy trỏ subdomain tới `http://agent-hq-board:8790` (proxy cài thẳng trên server và board dựng bằng `install-board.sh` thì `http://127.0.0.1:8790`) và phải ghi đè header `X-Real-IP` bằng địa chỉ người dùng. Điền tên container của proxy vào `TRUSTED_PROXY_HOST` (hoặc IP vào `TRUSTED_PROXY_IP`) trong `.env`: board chỉ tin header đó khi nó đến từ proxy, và dùng nó để giới hạn số lần đăng nhập sai.
 
 ### Nối agent-hq vào board
 
@@ -85,9 +91,11 @@ Mọi request `/api/*` cần một trong hai cách xác thực:
 | ------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | GET                | `/healthz`                           | không cần xác thực                                                                                                                               |
 | GET, PUT           | `/api/projects`                      | PUT `{"names":[...]}` thêm dự án                                                                                                                 |
-| GET                | `/api/tasks?status=&project=&open=1` | mỗi task kèm `key`, `blocked_by`, `deps_done`                                                                                                    |
+| GET                | `/api/prefixes`                      | tiền tố mã task của từng planner: `[{planner, prefix, saved}]`. `?for=tên` kèm gợi ý cho planner sắp thêm                                         |
+| PUT                | `/api/prefixes/:planner`             | `{"prefix":"RED"}`, 2 đến 4 chữ. Đã có planner khác dùng thì trả 409. Chỉ task mới dùng tiền tố mới                                              |
+| GET                | `/api/tasks?status=&project=&open=1` | mỗi task kèm `key`, `blocked_by`, `blocked_by_keys`, `deps_done`                                                                                 |
 | POST               | `/api/tasks`                         | `{name, project, spec, status?, blocked_by?, model?, effort?, autonomy?, epic?, area?}`. Có `blocked_by` thì mặc định Waiting, không thì Backlog |
-| GET, PATCH, DELETE | `/api/tasks/:id`                     | id là `42` hoặc `T-42`. PATCH nhận `expect_status`, trả 409 nếu trạng thái đã đổi                                                                |
+| GET, PATCH, DELETE | `/api/tasks/:id`                     | id là `RED-7`, `T-42` hoặc `42`. PATCH nhận `expect_status`, trả 409 nếu trạng thái đã đổi                                                       |
 | POST               | `/api/tasks/:id/run`                 | `{cost, turns}`: cộng dồn chi phí, số lượt và số lần chạy                                                                                        |
 | GET                | `/api/tasks/:id/events`              | lịch sử thay đổi                                                                                                                                 |
 

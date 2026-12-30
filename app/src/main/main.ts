@@ -5,32 +5,44 @@ import {
   dialog,
   ipcMain,
   type IpcMainInvokeEvent,
+  powerSaveBlocker,
   shell,
 } from "electron";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   type Action,
   type BoardChoice,
   CONFIG_FIELDS,
-  type DiscordAction,
   type EpicAction,
   type EpicInfo,
   type Group,
   type Project,
   type ToolStatus,
-  plannerNames,
+  TASK_KEY,
 } from "../shared/types";
-import { createDiscord } from "./discord";
 import { isCheckout, updateEngine } from "./engine";
-import { checkConnection, installLocalBoard, localBoardEnv, parseConnection, refreshLocalBoard, testConnection } from "./local-board";
-import { createUpdater } from "./update";
 import {
+  checkConnection,
+  forgetBoard,
+  installLocalBoard,
+  localBoardEnv,
+  parseConnection,
+  refreshLocalBoard,
+  rememberBoard,
+  savedBoards,
+  testConnection,
+} from "./local-board";
+import { createUpdater } from "./update";
+import { setOpenAtLogin } from "./login";
+import { forApp, forShell, fromDialog, homeDir, isWindows, keepWslAlive, openWslTerminal, startWsl } from "./wsl";
+import {
+  appIcon,
   attachBoard,
   currentSummary,
   fetchSummary,
+  fetchPrefixes,
   fetchTasks,
   openBoardExternal,
   releaseSecureInput,
@@ -41,8 +53,6 @@ import {
 import {
   appState,
   readConfig,
-  readDiscordLinks,
-  readGroups,
   readProjects,
   epicDiff,
   epicPr,
@@ -65,9 +75,9 @@ import {
   runAction,
   systemStatus,
   tmuxArgs,
+  tmuxWindows,
   workerLogs,
   writeConfig,
-  writeDiscordLinks,
   writeProjects,
   writeGroups,
 } from "./hq";
@@ -81,6 +91,8 @@ import {
 
 let win: BrowserWindow | null = null;
 let quitting = false;
+/** Mở lúc bật máy: chỉ nằm ở khay, không bật cửa sổ lên. */
+const hidden = process.argv.includes("--hidden");
 let refreshSummary: (() => Promise<void>) | null = null;
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -100,7 +112,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 560,
     title: "Agent HQ",
-    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : { autoHideMenuBar: true }),
+    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : { autoHideMenuBar: true, icon: appIcon() }),
     backgroundColor: "#111316",
     show: false,
     webPreferences: {
@@ -111,7 +123,7 @@ function createWindow() {
     },
   });
   win.loadFile(join(__dirname, "renderer/index.html"));
-  win.once("ready-to-show", () => win?.show());
+  if (!hidden) win.once("ready-to-show", () => win?.show());
   win.on("close", (event) => {
     if (!quitting) {
       event.preventDefault();
@@ -134,50 +146,14 @@ function createWindow() {
   });
 }
 
-// ---------- Discord ----------
-const pauseFile = () => join(hqDir(), "state/discord/paused");
-const discord = createDiscord({
-  token: () => readConfig().DISCORD_BOT_TOKEN ?? "",
-  paused: () => existsSync(pauseFile()),
-  setPaused: (on) => {
-    mkdirSync(join(hqDir(), "state/discord"), { recursive: true });
-    if (on) writeFileSync(pauseFile(), "");
-    else rmSync(pauseFile(), { force: true });
-  },
-  planners: () => plannerNames(readProjects(), readGroups()),
-  links: readDiscordLinks,
-  saveLinks: writeDiscordLinks,
-  ahq: (args) => run("/bin/bash", [join(hqDir(), "bin/ahq"), ...args], { timeout: 180000 }),
-  changed: (state) => win?.webContents.send("discord:state", state),
-  api: process.env.AHQ_DISCORD_API?.replace(/\/v10$/, ""), // Discord giả khi thử, chung biến với lib/discord.py
-});
-
-async function discordAction(action: DiscordAction) {
-  if (action?.kind === "token") {
-    const token = String(action.token ?? "").trim();
-    if (token && !/^[\w-]{20,}\.[\w-]{4,}\.[\w-]{20,}$/.test(token))
-      throw new Error("Đây không phải mã bot. Mã lấy ở mục Bot, nút Reset Token, dạng ba đoạn nối bằng dấu chấm");
-    writeConfig({ DISCORD_BOT_TOKEN: token });
-    // Nối Discord thì app phải mở sẵn từ lúc bật máy, không thì bot offline mà không ai để ý
-    if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!token });
-    if (discord.state().phase === "paused") await discord.pause(false);
-    else await discord.start();
-  } else if (action?.kind === "pause") await discord.pause(action.on === true);
-  else if (action?.kind === "intents") await discord.enableIntents();
-  else if (action?.kind === "retry") await discord.start();
-  else if (action?.kind === "link") discord.link(String(action.planner), action.channelId ? String(action.channelId) : null);
-  else throw new Error("Không rõ thao tác");
-  return discord.state();
-}
-
 // ---------- Cài lần đầu, board, cập nhật ----------
 const updater = createUpdater(app.getVersion(), join(app.getPath("temp"), "agent-hq-update.log"), (state) =>
   win?.webContents.send("update:state", state),
 );
-const boardDeps = () => ({
+const boardDeps = async () => ({
   hq: hqDir(),
   engine: engineDir(),
-  exe: nodeProgram(),
+  exe: await nodeProgram(),
   run: (file: string, args: string[]) => run(file, args, { timeout: 60000 }),
 });
 
@@ -187,22 +163,35 @@ async function toolStatus(): Promise<ToolStatus[]> {
     .split("\n")
     .map((line) => line.split("|"))
     .filter((parts) => parts.length >= 3 && /^[\w-]+$/.test(parts[0]))
-    .map(([name, ok, ...detail]) => ({ name, ok: ok === "1", detail: detail.join("|") }));
+    .map(([name, ok, ...detail]) =>
+      name === "login-claude"
+        ? { name, ok: ok === "1", detail: detail[0], expiresAt: detail[1] || undefined }
+        : { name, ok: ok === "1", detail: detail.join("|") },
+    );
 }
 
 async function chooseBoard(choice: BoardChoice) {
+  const before = readConfig();
+  // Worker đang làm sẽ báo kết quả vào board mới, nơi không có task của nó
+  const busy = before.AHQ_URL ? ((await tmuxWindows("workers")) ?? []).filter((w) => TASK_KEY.test(w)) : [];
+  if (busy.length) throw new Error(`Đang có worker làm ${busy.join(", ")}. Chờ xong hoặc bấm Stop rồi đổi board`);
+  rememberBoard(hqDir(), before); // giữ mã của board đang dùng trước khi config.env bị ghi đè
   let target: { url: string; token: string };
-  if (choice?.kind === "local") target = await installLocalBoard(boardDeps());
+  if (choice?.kind === "local") target = await installLocalBoard(await boardDeps());
   else {
+    const saved = choice?.kind === "saved" ? savedBoards(hqDir()).find((b) => b.url === choice.url) : undefined;
+    if (choice?.kind === "saved" && !saved) throw new Error("Không còn mã đã lưu của board này, nối lại bằng mã kết nối");
     target =
-      choice?.kind === "manual"
+      saved ??
+      (choice?.kind === "manual"
         ? checkConnection(String(choice.url ?? ""), String(choice.token ?? ""))
-        : parseConnection(String((choice as { code?: string })?.code ?? ""));
+        : parseConnection(String((choice as { code?: string })?.code ?? "")));
     await testConnection(target);
     // Đổi sang board trên server: tắt board trên máy, dữ liệu của nó vẫn giữ ở state/board
     if (localBoardEnv(hqDir())) await run("/bin/bash", [join(hqDir(), "lib/board-local.sh"), "remove"], { timeout: 30000 });
   }
   writeConfig({ AHQ_URL: target.url, AHQ_TOKEN: target.token });
+  rememberBoard(hqDir(), readConfig());
   if (readProjects().length) await run("/bin/bash", [join(hqDir(), "bin/ahq"), "sync-projects"], { timeout: 30000 });
   reloadBoard();
   refreshSummary?.();
@@ -211,10 +200,24 @@ async function chooseBoard(choice: BoardChoice) {
 
 /** Mở app: bung bản mới của phần chạy (nếu app quản lý thư mục đó), rồi làm mới skill, tác vụ nền và board trên máy. */
 async function refreshEngine(changed: boolean) {
+  // File ghi từ Windows chưa có quyền chạy
+  if (changed && isWindows) await run("/bin/bash", ["-c", "chmod +x ./*.sh bin/ahq lib/*.sh lib/*.py"]);
+  try {
+    rememberBoard(hqDir(), readConfig());
+  } catch {
+    /* chưa lưu được (vd đầy ổ): lúc đổi board sẽ lưu lại, và báo lỗi nếu vẫn không được */
+  }
   if (changed && existsSync(join(hqDir(), "config.env")))
     await run("/bin/bash", [join(hqDir(), "setup.sh"), "refresh"], { timeout: 60000 });
   if (appState().board !== "local" || !existsSync(engineDir())) return;
-  await refreshLocalBoard(boardDeps(), (from, to) => {
+  const deps = await boardDeps();
+  await refreshLocalBoard(deps, async (from, to) => {
+    if (process.platform !== "darwin") {
+      // Dữ liệu nằm trong WSL (hoặc board chạy bằng Node riêng): sao lưu bằng chính Node đó
+      const result = await deps.run("/bin/bash", [join(hqDir(), "lib/board-local.sh"), "backup", deps.exe, from, to]);
+      if (result.code !== 0) throw new Error(result.output);
+      return;
+    }
     const db = new DatabaseSync(from);
     try {
       db.exec(`VACUUM INTO '${to.replaceAll("'", "''")}'`);
@@ -253,9 +256,23 @@ async function trayAction(action: Action) {
 
 function registerIpc() {
   ipcMain.handle("state:get", guard(() => appState()));
-  ipcMain.handle("setup:finish", guard(() => (markSetupDone(), appState())));
+  ipcMain.handle("setup:finish", guard(() => {
+    markSetupDone();
+    // Windows: planner, worker chỉ sống khi WSL được giữ mở, mà việc đó do app lo nên app phải mở cùng máy
+    if (isWindows && app.isPackaged) setOpenAtLogin(true);
+    keepRunning();
+    return appState();
+  }));
   ipcMain.handle("setup:tools", guard(() => toolStatus()));
   ipcMain.handle("setup:board", guard((_e, choice: BoardChoice) => chooseBoard(choice)));
+  ipcMain.handle(
+    "setup:forget-board",
+    guard((_e, url: string) => {
+      if (readConfig().AHQ_URL === url) throw new Error("Đang dùng board này, đổi sang board khác trước");
+      forgetBoard(hqDir(), String(url));
+      return appState();
+    }),
+  );
   ipcMain.handle("projects:info", guard((_e, path: string) => repoInfo(String(path))));
   ipcMain.handle("update:state", guard(() => updater.state()));
   ipcMain.handle("update:install", guard(() => (updater.install(), updater.state())));
@@ -302,12 +319,21 @@ function registerIpc() {
           projects: Array.isArray(g?.projects) ? g.projects.map((p) => String(p)) : [],
         })),
       );
+      if (!readConfig().AHQ_URL) return appState(); // đang cài, chưa chọn board: chưa có planner nào để mở
       // Mở planner của nhóm, đóng planner riêng của các dự án vừa vào nhóm (chỉ khi hệ thống đang chạy)
       const result = await run("/bin/bash", [join(hqDir(), "bin/ahq"), "planners"], { timeout: 30000 });
       if (result.code !== 0) throw new Error(`Đã lưu groups.conf nhưng ahq planners lỗi: ${result.output.slice(-400)}`);
       // Gửi nhóm lên board để lọc theo nhóm (lỗi mạng không chặn việc lưu)
       await run("/bin/bash", [join(hqDir(), "bin/ahq"), "sync-projects"]);
       return appState();
+    }),
+  );
+  ipcMain.handle("prefixes:list", guard((_e, extra?: string) => fetchPrefixes(String(extra ?? ""))));
+  ipcMain.handle(
+    "prefixes:save",
+    guard(async (_e, planner: string, prefix: string) => {
+      const result = await run("/bin/bash", [join(hqDir(), "bin/ahq"), "prefix", String(planner), String(prefix)], { timeout: 30000 });
+      if (result.code !== 0) throw new Error(result.output.trim().replace(/^Lỗi: /, "") || "Chưa đổi được mã task");
     }),
   );
   ipcMain.handle(
@@ -328,10 +354,11 @@ function registerIpc() {
       const result = await dialog.showOpenDialog(win!, {
         title: "Chọn repo git của dự án",
         properties: ["openDirectory"],
+        ...(isWindows ? { defaultPath: forApp(homeDir()) } : {}),
       });
-      const dir = result.filePaths[0];
-      if (result.canceled || !dir) return null;
-      return dir.startsWith(homedir() + "/") ? `~${dir.slice(homedir().length)}` : dir;
+      if (result.canceled || !result.filePaths[0]) return null;
+      const dir = fromDialog(result.filePaths[0]);
+      return dir.startsWith(`${homeDir()}/`) ? `~${dir.slice(homeDir().length)}` : dir;
     }),
   );
   ipcMain.handle("system:status", guard(() => systemStatus()));
@@ -389,6 +416,10 @@ function registerIpc() {
         const error = await shell.openPath(dir);
         return { code: error ? 1 : 0, output: error || dir };
       }
+      if (action === "terminal" && isWindows) {
+        openWslTerminal(dir);
+        return { code: 0, output: forShell(dir) };
+      }
       if (action === "terminal")
         return process.platform === "darwin"
           ? run("open", ["-a", "Terminal", dir])
@@ -396,8 +427,6 @@ function registerIpc() {
       throw new Error("Không rõ thao tác");
     }),
   );
-  ipcMain.handle("discord:state", guard(() => discord.state()));
-  ipcMain.handle("discord:action", guard((_e, action: DiscordAction) => discordAction(action)));
   on("board:bounds", setBoardBounds);
   on("board:reload", reloadBoard);
   on("board:external", openBoardExternal);
@@ -437,8 +466,44 @@ async function watchEpics() {
   epicsSeen = next;
 }
 
-app.whenReady().then(() => {
+/** Windows: giữ WSL mở, và không cho máy ngủ khi hệ thống đang chạy (macOS, Linux thì cửa sổ workers tự lo việc này). */
+let awake: number | null = null;
+function keepRunning() {
+  if (!isWindows) return;
+  keepWslAlive(); // cả lúc đang cài: board trên máy cũng nằm trong WSL
+  const paused = !appState().setupDone || existsSync(join(hqDir(), "state/paused"));
+  if (!paused && awake === null) awake = powerSaveBlocker.start("prevent-app-suspension");
+  if (paused && awake !== null) {
+    powerSaveBlocker.stop(awake);
+    awake = null;
+  }
+}
+
+/** WSL khởi động lần đầu sau khi bật máy có thể mất hơn chục giây: báo cho người dùng biết app đang mở. */
+async function openWsl() {
+  let splash: BrowserWindow | null = null;
+  const wait = setTimeout(() => {
+    if (hidden) return;
+    splash = new BrowserWindow({ width: 340, height: 110, frame: false, resizable: false, backgroundColor: "#111316" });
+    const page = '<body style="margin:0;height:100vh;display:grid;place-items:center;font:14px Segoe UI,sans-serif;color:#d8dadf">Đang mở WSL…</body>';
+    void splash.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`);
+  }, 1000);
+  const problem = await startWsl();
+  clearTimeout(wait);
+  return { problem, close: () => splash?.destroy() };
+}
+
+app.whenReady().then(async () => {
   app.setName("Agent HQ");
+  if (isWindows) {
+    app.setAppUserModelId("com.agenthq.app"); // không có thì Windows không hiện thông báo
+    const wsl = await openWsl();
+    if (wsl.problem) {
+      dialog.showErrorBox("Agent HQ", wsl.problem);
+      return app.exit(1);
+    }
+    setTimeout(wsl.close, 1500);
+  }
   let engineChanged = false;
   try {
     // Bản chạy thử từ mã nguồn (npm start) dùng thẳng thư mục clone, không bung
@@ -456,16 +521,16 @@ app.whenReady().then(() => {
   refreshSummary = tick;
   void refreshEngine(engineChanged).then(refreshSummary, () => {});
   if (app.isPackaged) updater.start();
-  void discord.start();
   void watchEpics();
   setInterval(() => void watchEpics(), 30000);
+  keepRunning();
+  if (isWindows) setInterval(keepRunning, 60000);
 });
 
 app.on("second-instance", () => show());
 app.on("activate", () => show());
 app.on("before-quit", () => {
   quitting = true;
-  void discord.stop();
   killAllTerminals();
 });
 // Agents keep running in tmux; the app stays in the menu bar until Quit.

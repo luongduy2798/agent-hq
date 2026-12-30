@@ -3,6 +3,7 @@ name: Phát hành
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch: # bấm tay trên GitHub: chỉ build và thử, không phát hành
 
 permissions:
   contents: write
@@ -15,6 +16,9 @@ jobs:
         include:
           - { runner: macos-15, args: "--mac zip dmg --arm64" }
           - { runner: macos-15-intel, args: "--mac zip dmg --x64" }
+          # Ubuntu cũ nhất còn hỗ trợ, để bản build chạy được trên các bản Linux mới hơn
+          - { runner: ubuntu-22.04, args: "--linux AppImage --x64" }
+          - { runner: windows-2025, args: "--win nsis --x64 -c.npmRebuild=false" } # node-pty có sẵn bản cho Windows, khỏi biên dịch
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
@@ -29,6 +33,31 @@ jobs:
         run: npm run typecheck && npm test
         working-directory: board
       - run: npm run typecheck
+        working-directory: app
+      - name: Thử phần nối với WSL
+        if: runner.os == 'Linux'
+        run: node scripts/test-wsl.mjs
+        working-directory: app
+      - name: Kiểm tra dấu ngoặc trong script (sai một dấu là planner mất hết lời dặn)
+        if: runner.os == 'Linux'
+        run: git ls-files '*.sh' bin/ahq | xargs shellcheck -s bash -S info -i SC1078,SC1079,SC2140,SC2289
+      - name: Kiểm tra cú pháp lệnh cài Windows
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          foreach ($Page in 65001, 28591) { # UTF-8, và Latin-1 là cách PowerShell 5 đọc file tải về
+            $Text = [Text.Encoding]::GetEncoding($Page).GetString([IO.File]::ReadAllBytes("$PWD/scripts/install.ps1"))
+            $Errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$null, [ref]$Errors)
+            if ($Errors) { $Errors; exit 1 }
+          }
+      - name: Thử phần nối với WSL thật
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+        continue-on-error: true # máy ảo của GitHub có thể không cho chạy WSL 2
+        run: |
+          wsl --install -d Ubuntu-24.04 --no-launch
+          wsl -d Ubuntu-24.04 -u root -e uname -r
+          node scripts/test-wsl.mjs
         working-directory: app
       - run: npm run package -- ${{ matrix.args }} --publish never
         working-directory: app
@@ -45,11 +74,14 @@ jobs:
           path: |
             app/release/agent-hq-*.zip
             app/release/agent-hq-*.dmg
+            app/release/agent-hq-*.AppImage
+            app/release/agent-hq-*.exe
             app/release/agent-hq-board-*.tar.gz
           if-no-files-found: error
 
   publish:
     needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -61,7 +93,7 @@ jobs:
         run: test "$GITHUB_REF_NAME" = "v$(jq -r .version app/package.json)"
       - name: Thêm lệnh cài và mã SHA-256
         run: |
-          cp scripts/install.sh scripts/install-board.sh assets/
+          cp scripts/install.sh scripts/install.ps1 scripts/install-board.sh assets/
           cd assets
           sha256sum * > ../checksums.txt
           mv ../checksums.txt .
